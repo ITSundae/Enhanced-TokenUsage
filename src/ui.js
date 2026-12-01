@@ -7,7 +7,7 @@
  */
 
 import { parseModelKey } from './constants.js';
-import { getDeepSeekPeakStatus } from './deepseek-peak.js';
+import { getDeepSeekPeakStatus, shouldDisplayDeepSeekBanner } from './deepseek-peak.js';
 import { evaluateBucketFinancials, resolveCompositePrice } from './pricing.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -322,41 +322,46 @@ function buildDashboardMarkup() {
                 ${renderStatCardHtml('All Time', 'alltime')}
             </div>
 
-            <!-- Options & Live Pricing Sync -->
-            <div class="tut-options-panel">
-                <div class="tut-options-row">
-                    <div class="tut-sync-wrap">
-                        <button type="button" class="menu_button tut-btn" data-tut="refresh-pricing" title="Fetch latest pricing for all active Chat Completion Sources and OpenRouter Flex endpoints">
-                            <i class="fa-solid fa-arrows-rotate" data-tut="refresh-icon"></i>
-                            <span data-tut="refresh-label">Refresh Pricing</span>
-                        </button>
-                        <span class="tut-sync-meta" data-tut="sync-meta">Not synced yet</span>
-                    </div>
-                    <div class="tut-select-group">
-                        <label>Peak Alert:</label>
-                        <select data-tut="peak-notify-select" title="DeepSeek Peak Hours (2x rate) send notification">
-                            <option value="window">Once per peak window</option>
-                            <option value="every">Every message during peak</option>
-                            <option value="off">Off (banner only)</option>
-                        </select>
-                    </div>
-                </div>
-                <div>
-                    <label class="tut-option-check">
-                        <input type="checkbox" data-tut="opt-openrouter-flex">
-                        <span>Prefer OpenRouter Flex pricing (<code>:floor</code>)</span>
-                    </label>
-                    <div class="tut-option-hint">Automatically routes OpenRouter requests via <code>:floor</code> (admits lower-cost Flex endpoints with standard fallback) and tracks Flex rates.</div>
-                </div>
-            </div>
-
-            <!-- Config (Model Colors & Cached/Uncached/Output Pricing) -->
+            <!-- Config -->
             <div class="inline-drawer">
                 <div class="inline-drawer-toggle inline-drawer-header">
-                    <span>Config &mdash; Colors &amp; Pricing ($/1M tokens)</span>
+                    <b>Config</b>
                     <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
                 </div>
                 <div class="inline-drawer-content">
+                    <div class="tut-config-controls">
+                        <div class="tut-config-block">
+                            <div class="tut-sync-wrap">
+                                <button type="button" class="menu_button tut-btn" data-tut="refresh-pricing" title="Attempt to fetch current model pricing from public catalogs">
+                                    <i class="fa-solid fa-arrows-rotate" data-tut="refresh-icon"></i>
+                                    <span data-tut="refresh-label">Refresh Pricing</span>
+                                </button>
+                                <span class="tut-sync-meta" data-tut="sync-meta">Not synced yet</span>
+                            </div>
+                            <div class="tut-control-desc">
+                                Attempts to fetch current model pricing from public catalogs (OpenRouter, models.dev, and LiteLLM) for your tracked providers. Manually locked prices below are preserved.
+                            </div>
+                        </div>
+
+                        <label class="tut-option-check">
+                            <input type="checkbox" data-tut="opt-openrouter-flex">
+                            <span class="tut-check-content">
+                                <span class="tut-check-title">Prefer OpenRouter Flex pricing (<code>:floor</code>)</span>
+                                <span class="tut-control-desc">Automatically routes OpenRouter requests via <code>:floor</code> (admits lower-cost Flex endpoints with standard fallback) and tracks Flex rates.</span>
+                            </span>
+                        </label>
+
+                        <div class="tut-select-group">
+                            <label class="tut-peak-alert-label"><b>Peak Alert</b></label>
+                            <select data-tut="peak-notify-select" title="Alert when sending DeepSeek API requests during 2x Peak Surcharge hours">
+                                <option value="window">Once per peak window</option>
+                                <option value="every">Every message during peak</option>
+                                <option value="off">Off (banner only)</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="tut-config-subheader">Model Colors &amp; Pricing ($USD/1m tokens)</div>
                     <div class="tut-config-list" data-tut="config-list"></div>
                 </div>
             </div>
@@ -365,7 +370,10 @@ function buildDashboardMarkup() {
             <div class="tut-footer">
                 <div class="tut-footer-meta">
                     <span data-tut="tokenizer-label">Tokenizer: Unknown</span>
-                    <span class="tut-footer-credit">Token Usage Tracker &middot; Vibecoder9000 (Fork by ITSundae)</span>
+                    <span class="tut-footer-credit">
+                        Token Usage Tracker &middot; Vibecoder9000<br>
+                        (Fork by ITSundae)
+                    </span>
                 </div>
                 <div class="tut-footer-actions">
                     <button type="button" class="menu_button tut-btn" data-tut="export-csv" title="Download full usage history as CSV">
@@ -530,7 +538,8 @@ export function mountExtensionUI(controller) {
         if (!banner) return;
 
         const sourceInfo = controller.getActiveSourceInfo();
-        if (!sourceInfo.isDeepSeek) {
+        const stats = controller.getStats();
+        if (!shouldDisplayDeepSeekBanner(sourceInfo, stats)) {
             banner.style.display = 'none';
             banner.classList.remove('is-peak', 'is-offpeak');
             return;
@@ -543,25 +552,25 @@ export function mountExtensionUI(controller) {
         banner.classList.toggle('is-offpeak', !peak.isPeak);
 
         const pillText = peak.isPeak
-            ? '<i class="fa-solid fa-bolt"></i> DeepSeek Peak Hours (2&times; Rate)'
-            : '<i class="fa-solid fa-moon"></i> DeepSeek Off-Peak (50% Off)';
+            ? '<i class="fa-solid fa-triangle-exclamation"></i> DeepSeek &middot; Peak Surcharge (2&times; Tax)'
+            : '<i class="fa-solid fa-circle-check"></i> DeepSeek &middot; Normal Pricing';
 
         let detailText = '';
         if (peak.isPeak) {
-            detailText = `Off-peak starts in <b>${escapeHtml(peak.countdown)}</b>`;
+            detailText = `+100% peak-hour rate active &middot; Normal pricing resumes in <b>${escapeHtml(peak.countdown)}</b>`;
         } else if (peak.reason === 'weekend') {
-            detailText = `Weekend &mdash; Off-peak all day &middot; Next peak in <b>${escapeHtml(peak.countdown)}</b>`;
+            detailText = `Weekend &mdash; Normal pricing all day &middot; Next 2&times; peak surcharge in <b>${escapeHtml(peak.countdown)}</b>`;
         } else if (peak.reason === 'holiday') {
-            detailText = `Chinese holiday &mdash; Off-peak all day &middot; Next peak in <b>${escapeHtml(peak.countdown)}</b>`;
+            detailText = `Chinese holiday &mdash; Normal pricing all day &middot; Next 2&times; peak surcharge in <b>${escapeHtml(peak.countdown)}</b>`;
         } else {
-            detailText = `Next peak window in <b>${escapeHtml(peak.countdown)}</b>`;
+            detailText = `Next 2&times; peak surcharge in <b>${escapeHtml(peak.countdown)}</b>`;
         }
 
         banner.innerHTML = `
             <span class="tut-peak-pill">${pillText}</span>
             <div class="tut-peak-meta">
                 <span>${detailText}</span>
-                <span style="opacity:0.7;">Peak: ${escapeHtml(peak.localScheduleText)}</span>
+                <span style="opacity:0.7;">Peak tax (2&times;): ${escapeHtml(peak.localScheduleText)}</span>
             </div>
         `;
     }
@@ -846,20 +855,32 @@ export function mountExtensionUI(controller) {
                     </div>
                     <div class="tut-config-inputs">
                         <div class="tut-price-field">
-                            <label title="${isDeepSeek ? 'Off-Peak 1x input rate per 1M tokens (Peak auto-multiplies 2x)' : 'Uncached input rate per 1M tokens'}">
-                                ${isDeepSeek ? 'Off-Peak In' : 'Uncached In'}
+                            <label title="${isDeepSeek ? 'Normal (1x) input rate per 1M tokens — Peak hours add a 2x surcharge' : 'Uncached input rate per 1M tokens'}">
+                                ${isDeepSeek ? 'Normal In' : 'Uncached In'}
                             </label>
-                            <input type="number" data-tut-pin step="any" min="0" placeholder="In" value="${escapeHtml(formatPriceInputValue(priceInfo.in))}">
+                            <div class="tut-price-input-box">
+                                <span class="tut-price-prefix" aria-hidden="true">$</span>
+                                <input type="number" data-tut-pin step="any" min="0" placeholder="0" value="${escapeHtml(formatPriceInputValue(priceInfo.in))}">
+                                <span class="tut-price-suffix" aria-hidden="true">/1m tokens</span>
+                            </div>
                         </div>
                         <div class="tut-price-field">
                             <label title="Prompt cache read / hit rate per 1M tokens">Cache Hit</label>
-                            <input type="number" data-tut-pcache step="any" min="0" placeholder="Cache" value="${escapeHtml(formatPriceInputValue(priceInfo.cacheRead))}">
+                            <div class="tut-price-input-box">
+                                <span class="tut-price-prefix" aria-hidden="true">$</span>
+                                <input type="number" data-tut-pcache step="any" min="0" placeholder="0" value="${escapeHtml(formatPriceInputValue(priceInfo.cacheRead))}">
+                                <span class="tut-price-suffix" aria-hidden="true">/1m tokens</span>
+                            </div>
                         </div>
                         <div class="tut-price-field">
-                            <label title="${isDeepSeek ? 'Off-Peak 1x output rate per 1M tokens' : 'Output rate per 1M tokens'}">
-                                ${isDeepSeek ? 'Off-Peak Out' : 'Output'}
+                            <label title="${isDeepSeek ? 'Normal (1x) output rate per 1M tokens — Peak hours add a 2x surcharge' : 'Output rate per 1M tokens'}">
+                                ${isDeepSeek ? 'Normal Out' : 'Output'}
                             </label>
-                            <input type="number" data-tut-pout step="any" min="0" placeholder="Out" value="${escapeHtml(formatPriceInputValue(priceInfo.out))}">
+                            <div class="tut-price-input-box">
+                                <span class="tut-price-prefix" aria-hidden="true">$</span>
+                                <input type="number" data-tut-pout step="any" min="0" placeholder="0" value="${escapeHtml(formatPriceInputValue(priceInfo.out))}">
+                                <span class="tut-price-suffix" aria-hidden="true">/1m tokens</span>
+                            </div>
                         </div>
                     </div>
                 `;
@@ -941,9 +962,9 @@ export function mountExtensionUI(controller) {
         if (tagEl) {
             tagEl.classList.toggle('is-locked', Boolean(priceInfo.manualLocked));
             if (priceInfo.manualLocked) {
-                tagEl.textContent = isDeepSeek ? 'Locked · Peak 2×' : 'Locked';
+                tagEl.textContent = isDeepSeek ? 'Locked · 2× Peak Tax' : 'Locked';
             } else if (isDeepSeek) {
-                tagEl.textContent = 'Peak 2× auto';
+                tagEl.textContent = '2× Peak Tax auto';
             } else if (hasFlex) {
                 tagEl.textContent = `Flex $${formatPriceInputValue(priceInfo.flexIn)}`;
             } else if (priceInfo.resolved) {
@@ -1034,7 +1055,7 @@ export function mountExtensionUI(controller) {
         const wandBadge = document.querySelector('[data-tut-wand-badge]');
         if (wandBadge) {
             wandBadge.innerHTML = peak?.isPeak
-                ? `${escapeHtml(todayCostStr)} <span class="tut-wand-peak-dot" title="DeepSeek Peak Hours (2x)">2&times;</span>`
+                ? `${escapeHtml(todayCostStr)} <span class="tut-wand-peak-dot" title="DeepSeek Peak Surcharge active (2x rate)">2&times;</span>`
                 : escapeHtml(todayCostStr);
         }
 

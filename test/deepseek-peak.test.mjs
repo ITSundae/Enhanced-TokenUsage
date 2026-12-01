@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getDeepSeekPeakStatus, fetchHolidayYear } from '../src/deepseek-peak.js';
+import { getDeepSeekPeakStatus, fetchHolidayYear, shouldDisplayDeepSeekBanner } from '../src/deepseek-peak.js';
 
 test('weekday peak windows (01:00-04:00 and 06:00-10:00 UTC) return isPeak=true and multiplier=2', () => {
     // Tuesday 2026-12-01 (not a Chinese holiday)
@@ -86,4 +86,24 @@ test('extra cached holiday dates and fetchHolidayYear override weekday peak stat
     const withCache = getDeepSeekPeakStatus(customDate, { 2028: offDays });
     assert.equal(withCache.isPeak, false);
     assert.equal(withCache.reason, 'holiday');
+});
+
+test('shouldDisplayDeepSeekBanner shows when DeepSeek is active or direct DeepSeek API data exists', () => {
+    assert.equal(shouldDisplayDeepSeekBanner({ isDeepSeek: true }, { byModel: {} }), true);
+    assert.equal(
+        shouldDisplayDeepSeekBanner({ isDeepSeek: false }, { byModel: { 'deepseek::deepseek-flash': {} } }),
+        true,
+    );
+    assert.equal(
+        shouldDisplayDeepSeekBanner(
+            { isDeepSeek: false },
+            {
+                byModel: {
+                    'openrouter::deepseek/deepseek-v4-pro': {},
+                    'claude::claude-opus-5': {},
+                },
+            },
+        ),
+        false,
+    );
 });

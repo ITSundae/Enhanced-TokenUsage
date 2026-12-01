@@ -8,6 +8,8 @@
  *   and Chinese public holidays in full.
  */
 
+import { parseModelKey } from './constants.js';
+
 const HOLIDAY_CN_RAW_BASE = 'https://raw.githubusercontent.com/NateScarlet/holiday-cn/master';
 
 /**
@@ -253,4 +255,20 @@ export function getDeepSeekPeakStatus(now = new Date(), extraHolidayDates = {}) 
         countdown: nextChangeDate ? formatDurationShort(msUntilChange) : '—',
         localScheduleText,
     };
+}
+
+/**
+ * Determine whether the DeepSeek Normal Pricing / Peak Surcharge banner should be visible:
+ * shown whenever DeepSeek is the active Chat Completion Source OR direct DeepSeek API
+ * usage data (`deepseek::*`) exists in the tracked stats.
+ *
+ * @param {{ isDeepSeek?: boolean }|null|undefined} sourceInfo
+ * @param {{ byModel?: Record<string, any> }|null|undefined} stats
+ * @returns {boolean}
+ */
+export function shouldDisplayDeepSeekBanner(sourceInfo, stats) {
+    if (sourceInfo?.isDeepSeek) return true;
+    const byModel = stats?.byModel;
+    if (!byModel || typeof byModel !== 'object') return false;
+    return Object.keys(byModel).some(key => parseModelKey(key).source === 'deepseek');
 }

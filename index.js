@@ -202,8 +202,8 @@ function maybeNotifyDeepSeekPeak({ source, timestamp = new Date() } = {}) {
 
     if (globalThis.toastr?.warning) {
         globalThis.toastr.warning(
-            `DeepSeek is currently in Peak Hours (2× rate). Off-peak (50% off) starts in ${peak.countdown}.`,
-            'Token Usage Tracker · Peak Pricing',
+            `DeepSeek Peak Surcharge is active (+100% / 2× rate). Normal pricing resumes in ${peak.countdown}.`,
+            'Token Usage Tracker · Peak Surcharge',
             { timeOut: 6000, preventDuplicates: true },
         );
     }
