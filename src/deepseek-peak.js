@@ -1,0 +1,256 @@
+/**
+ * DeepSeek Peak / Off-Peak schedule & Chinese public holiday detection.
+ *
+ * DeepSeek API pricing schedule:
+ * - Peak hours (2x off-peak): 01:00–04:00 UTC and 06:00–10:00 UTC, Monday through Friday,
+ *   excluding Chinese public holidays.
+ * - Off-peak hours (1x base rate / 50% off peak): all other hours, including weekends in full
+ *   and Chinese public holidays in full.
+ */
+
+const HOLIDAY_CN_RAW_BASE = 'https://raw.githubusercontent.com/NateScarlet/holiday-cn/master';
+
+/**
+ * Bundled official PRC State Council statutory holiday off-days (isOffDay === true).
+ * Covers 2025, 2026, and 2027 so offline or air-gapped instances stay accurate.
+ */
+export const BUNDLED_CN_HOLIDAY_OFF_DAYS = {
+    2025: [
+        // New Year's Day
+        '2025-01-01',
+        // Spring Festival
+        '2025-01-28', '2025-01-29', '2025-01-30', '2025-01-31',
+        '2025-02-01', '2025-02-02', '2025-02-03', '2025-02-04',
+        // Qingming Festival
+        '2025-04-04', '2025-04-05', '2025-04-06',
+        // Labor Day
+        '2025-05-01', '2025-05-02', '2025-05-03', '2025-05-04', '2025-05-05',
+        // Dragon Boat Festival
+        '2025-05-31', '2025-06-01', '2025-06-02',
+        // National Day + Mid-Autumn Festival
+        '2025-10-01', '2025-10-02', '2025-10-03', '2025-10-04',
+        '2025-10-05', '2025-10-06', '2025-10-07', '2025-10-08',
+    ],
+    2026: [
+        // New Year's Day
+        '2026-01-01', '2026-01-02', '2026-01-03',
+        // Spring Festival
+        '2026-02-15', '2026-02-16', '2026-02-17', '2026-02-18',
+        '2026-02-19', '2026-02-20', '2026-02-21', '2026-02-22', '2026-02-23',
+        // Qingming Festival
+        '2026-04-04', '2026-04-05', '2026-04-06',
+        // Labor Day
+        '2026-05-01', '2026-05-02', '2026-05-03', '2026-05-04', '2026-05-05',
+        // Dragon Boat Festival
+        '2026-06-19', '2026-06-20', '2026-06-21',
+        // Mid-Autumn Festival
+        '2026-09-25', '2026-09-26', '2026-09-27',
+        // National Day
+        '2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04',
+        '2026-10-05', '2026-10-06', '2026-10-07',
+    ],
+    2027: [
+        // New Year's Day
+        '2027-01-01', '2027-01-02', '2027-01-03',
+        // Spring Festival
+        '2027-02-05', '2027-02-06', '2027-02-07', '2027-02-08',
+        '2027-02-09', '2027-02-10', '2027-02-11', '2027-02-12', '2027-02-13',
+        // Qingming Festival
+        '2027-04-03', '2027-04-04', '2027-04-05',
+        // Labor Day
+        '2027-05-01', '2027-05-02', '2027-05-03', '2027-05-04', '2027-05-05',
+        // Dragon Boat Festival
+        '2027-06-09',
+        // Mid-Autumn Festival
+        '2027-09-15',
+        // National Day
+        '2027-10-01', '2027-10-02', '2027-10-03', '2027-10-04',
+        '2027-10-05', '2027-10-06', '2027-10-07',
+    ],
+};
+
+function buildHolidaySet(extraHolidayDates = {}) {
+    const set = new Set();
+    for (const dates of Object.values(BUNDLED_CN_HOLIDAY_OFF_DAYS)) {
+        for (const d of dates) set.add(d);
+    }
+    if (extraHolidayDates && typeof extraHolidayDates === 'object') {
+        for (const value of Object.values(extraHolidayDates)) {
+            if (Array.isArray(value)) {
+                for (const d of value) {
+                    if (typeof d === 'string') set.add(d);
+                }
+            }
+        }
+    }
+    return set;
+}
+
+/**
+ * Fetch official Chinese statutory holiday off-days for a year from holiday-cn.
+ * @param {number} year
+ * @param {typeof fetch} [fetchImpl]
+ * @returns {Promise<string[]|null>}
+ */
+export async function fetchHolidayYear(year, fetchImpl = globalThis.fetch) {
+    if (typeof fetchImpl !== 'function') return null;
+    try {
+        const res = await fetchImpl(`${HOLIDAY_CN_RAW_BASE}/${year}.json`, {
+            headers: { accept: 'application/json' },
+        });
+        if (!res.ok) return null;
+        const json = await res.json();
+        const days = Array.isArray(json?.days) ? json.days : [];
+        return days
+            .filter(item => item && item.isOffDay === true && typeof item.date === 'string')
+            .map(item => item.date);
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Format a duration in milliseconds into a concise human countdown ("38m", "2h 14m", "1d 3h").
+ * @param {number} ms
+ * @returns {string}
+ */
+export function formatDurationShort(ms) {
+    const totalMinutes = Math.max(1, Math.ceil(ms / 60000));
+    const days = Math.floor(totalMinutes / (24 * 60));
+    const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
+    const minutes = totalMinutes % 60;
+
+    if (days > 0) {
+        return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+    }
+    if (hours > 0) {
+        return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+    }
+    return `${minutes}m`;
+}
+
+/**
+ * Format DeepSeek's two UTC peak windows in the user's local timezone.
+ * @param {Date} [refDate]
+ * @returns {string}
+ */
+export function getLocalPeakScheduleText(refDate = new Date()) {
+    try {
+        const y = refDate.getUTCFullYear();
+        const m = refDate.getUTCMonth();
+        const d = refDate.getUTCDate();
+        const fmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
+        const w1Start = fmt.format(new Date(Date.UTC(y, m, d, 1, 0, 0)));
+        const w1End = fmt.format(new Date(Date.UTC(y, m, d, 4, 0, 0)));
+        const w2Start = fmt.format(new Date(Date.UTC(y, m, d, 6, 0, 0)));
+        const w2End = fmt.format(new Date(Date.UTC(y, m, d, 10, 0, 0)));
+        return `${w1Start}–${w1End} & ${w2Start}–${w2End} local`;
+    } catch {
+        return '01:00–04:00 & 06:00–10:00 UTC';
+    }
+}
+
+function isPeakDayUTC(date, holidaySet) {
+    const day = date.getUTCDay();
+    if (day === 0 || day === 6) return { ok: false, reason: 'weekend' };
+    const dateStr = date.toISOString().slice(0, 10);
+    if (holidaySet.has(dateStr)) return { ok: false, reason: 'holiday' };
+    return { ok: true, reason: 'weekday' };
+}
+
+function findNextPeakStart(now, holidaySet) {
+    const startYear = now.getUTCFullYear();
+    const startMonth = now.getUTCMonth();
+    const startDate = now.getUTCDate();
+    const nowMs = now.getTime();
+
+    for (let offset = 0; offset <= 30; offset++) {
+        const dayMidnight = new Date(Date.UTC(startYear, startMonth, startDate + offset, 0, 0, 0, 0));
+        const check = isPeakDayUTC(dayMidnight, holidaySet);
+        if (!check.ok) continue;
+
+        const w1Start = new Date(Date.UTC(startYear, startMonth, startDate + offset, 1, 0, 0, 0));
+        if (w1Start.getTime() > nowMs) return w1Start;
+
+        const w2Start = new Date(Date.UTC(startYear, startMonth, startDate + offset, 6, 0, 0, 0));
+        if (w2Start.getTime() > nowMs) return w2Start;
+    }
+    return null;
+}
+
+/**
+ * Compute DeepSeek Peak vs. Off-Peak status for any timestamp.
+ * @param {Date} [now]
+ * @param {Record<string|number, string[]>} [extraHolidayDates]
+ * @returns {{
+ *   isPeak: boolean,
+ *   multiplier: number,
+ *   reason: 'peak-w1'|'peak-w2'|'weekend'|'holiday'|'off-peak-hours',
+ *   windowName: string|null,
+ *   peakWindowId: string|null,
+ *   utcDateStr: string,
+ *   nextChangeDate: Date|null,
+ *   msUntilChange: number,
+ *   countdown: string,
+ *   localScheduleText: string,
+ * }}
+ */
+export function getDeepSeekPeakStatus(now = new Date(), extraHolidayDates = {}) {
+    const holidaySet = buildHolidaySet(extraHolidayDates);
+    const utcDateStr = now.toISOString().slice(0, 10);
+    const dayCheck = isPeakDayUTC(now, holidaySet);
+    const utcMinutes = now.getUTCHours() * 60 + now.getUTCMinutes();
+    const localScheduleText = getLocalPeakScheduleText(now);
+
+    if (dayCheck.ok) {
+        if (utcMinutes >= 60 && utcMinutes < 240) {
+            const nextChangeDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 4, 0, 0, 0));
+            const msUntilChange = Math.max(0, nextChangeDate.getTime() - now.getTime());
+            return {
+                isPeak: true,
+                multiplier: 2,
+                reason: 'peak-w1',
+                windowName: '01:00–04:00 UTC',
+                peakWindowId: `${utcDateStr}-W1`,
+                utcDateStr,
+                nextChangeDate,
+                msUntilChange,
+                countdown: formatDurationShort(msUntilChange),
+                localScheduleText,
+            };
+        }
+
+        if (utcMinutes >= 360 && utcMinutes < 600) {
+            const nextChangeDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 10, 0, 0, 0));
+            const msUntilChange = Math.max(0, nextChangeDate.getTime() - now.getTime());
+            return {
+                isPeak: true,
+                multiplier: 2,
+                reason: 'peak-w2',
+                windowName: '06:00–10:00 UTC',
+                peakWindowId: `${utcDateStr}-W2`,
+                utcDateStr,
+                nextChangeDate,
+                msUntilChange,
+                countdown: formatDurationShort(msUntilChange),
+                localScheduleText,
+            };
+        }
+    }
+
+    const nextChangeDate = findNextPeakStart(now, holidaySet);
+    const msUntilChange = nextChangeDate ? Math.max(0, nextChangeDate.getTime() - now.getTime()) : 0;
+
+    return {
+        isPeak: false,
+        multiplier: 1,
+        reason: dayCheck.ok ? 'off-peak-hours' : dayCheck.reason,
+        windowName: null,
+        peakWindowId: null,
+        utcDateStr,
+        nextChangeDate,
+        msUntilChange,
+        countdown: nextChangeDate ? formatDurationShort(msUntilChange) : '—',
+        localScheduleText,
+    };
+}

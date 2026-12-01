@@ -1,30 +1,41 @@
-# Token Usage Tracker
+# Token Usage Tracker (Enhanced Fork)
 
-![Extension Screenshot](1.jpg)
+A SillyTavern extension that tracks and visualizes token usage, prompt cache savings, provider routing, and real-time API costs for your chats.
 
-A SillyTavern extension that tracks and visualizes token usage and price for your chats.
+Forked from [Vibecoder9000/Extension-TokenUsage](https://github.com/Vibecoder9000/Extension-TokenUsage) and maintained by **ITSundae** ([ITSundae/Enhanced-TokenUsage](https://github.com/ITSundae/Enhanced-TokenUsage)).
 
 ## Installation
 
-1.  Open SillyTavern and navigate to the **Extensions** menu (blocks icon).
-2.  Click on **Install Extension**.
-3.  Paste the repository URL into the "Extension URL" field:
-    ```
-    https://github.com/Vibecoder9000/Extension-TokenUsage
-    ```
-4.  Click **Install for all users** or **Install just for me**.
+1. Open SillyTavern and navigate to the **Extensions** menu (blocks icon).
+2. Click **Install Extension**.
+3. Paste the repository URL into the **Extension URL** field:
+   ```
+   https://github.com/ITSundae/Enhanced-TokenUsage
+   ```
+4. Click **Install for all users** or **Install just for me**.
 
-## Usage
+> Existing usage history from `Vibecoder9000/Extension-TokenUsage` (`v1`/`v2`) is automatically backed up (`usageV2Backup`) and migrated losslessly to the `v3` provider + cache schema on first load.
 
-Once installed, the extension will automatically start tracking token usage. The GUI will be in the extensions menu.
+## Key Features
 
-## Features
+- **Provider + Model Tracking**: Tracks `Source · Model` pairs (e.g. `DeepSeek · deepseek-v4-pro` separately from `OpenRouter · deepseek/deepseek-v4-pro`), plus upstream sub-providers (`DeepInfra`, `Chutes`, etc.) in hover tooltips and CSV exports.
+- **Cached vs. Uncached Breakdown**: Splits input tokens into **Uncached**, **Cached**, Cache Hit `%`, and `$ Saved` across Today / Week / Month / All-Time cards, hover tooltips, and Config (`Uncached In`, `Cache Hit`, `Output` per 1M tokens).
+- **Live "Refresh Pricing" Sync**: Fetches live pricing from OpenRouter (`/api/v1/models` + `/endpoints` for Flex tiers) and direct Chat Completion providers (`models.dev` with LiteLLM fallback and curated offline DeepSeek rates). Manual edits in Config automatically lock (`manualLocked`) until unlocked.
+- **OpenRouter Flex (`:floor`) Support**: Optional toggle to automatically route OpenRouter requests via `:floor` (admitting discounted Flex service-tier endpoints with standard fallback) and calculate Flex rates.
+- **DeepSeek Peak Hours Banner & Alerts**:
+  - Live Peak / Off-Peak banner with countdown to the next window and local timezone translation (`01:00–04:00` and `06:00–10:00 UTC`, Mon–Fri excluding weekends and Chinese public holidays for 2025–2027 + live `holiday-cn` refresh).
+  - Automatically bills Peak turns at `2×` Off-Peak base rates and fires a configurable non-blocking alert (`Once per peak window`, `Every message`, or `Off`).
+- **Overhauled Chart & Floating Chat Bar Mirror**:
+  - Dedicated chart toolbar (`Tokens | Cost ($)` toggle and `7D | 30D | 90D | 365D` range), clickable model legend, compact `K/M` stat cards with exact hover tooltips, and a **Token Usage Tracker** item in the Chat Bar Extensions ("Wand") menu that opens a non-blocking, draggable Floating Panel.
 
- - Automatic pricing derived from Openrouter, accounting for cache hit rate, provider usage share, and model varient matching.
-    - Manual pricing is also an option.
- - Per day, week, month, and all time tokens in, tokens out, requests total, and cost.
- - Tracks quiet and background requests.
+## Development & Tests
+
+Run the unit test suite (Node.js 18+):
+
+```bash
+node --test test/*.test.mjs
+```
 
 ## License
 
-This project is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0). See the `LICENSE` file for details.
+This project is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0). See the [`LICENSE`](LICENSE) file for details.

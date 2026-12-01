@@ -1,0 +1,89 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { getDeepSeekPeakStatus, fetchHolidayYear } from '../src/deepseek-peak.js';
+
+test('weekday peak windows (01:00-04:00 and 06:00-10:00 UTC) return isPeak=true and multiplier=2', () => {
+    // Tuesday 2026-12-01 (not a Chinese holiday)
+    const w1Start = new Date('2026-12-01T01:00:00Z');
+    const res1 = getDeepSeekPeakStatus(w1Start);
+    assert.equal(res1.isPeak, true);
+    assert.equal(res1.multiplier, 2);
+    assert.equal(res1.reason, 'peak-w1');
+    assert.equal(res1.peakWindowId, '2026-12-01-W1');
+    assert.equal(res1.countdown, '3h');
+
+    const w1EndEdge = new Date('2026-12-01T03:59:00Z');
+    assert.equal(getDeepSeekPeakStatus(w1EndEdge).isPeak, true);
+
+    const w2Start = new Date('2026-12-01T06:00:00Z');
+    const res2 = getDeepSeekPeakStatus(w2Start);
+    assert.equal(res2.isPeak, true);
+    assert.equal(res2.multiplier, 2);
+    assert.equal(res2.reason, 'peak-w2');
+    assert.equal(res2.peakWindowId, '2026-12-01-W2');
+    assert.equal(res2.countdown, '4h');
+});
+
+test('weekday off-peak hours including 04:00-06:00 UTC gap return isPeak=false and multiplier=1', () => {
+    assert.equal(getDeepSeekPeakStatus(new Date('2026-12-01T00:59:00Z')).isPeak, false);
+
+    const lunchGap = getDeepSeekPeakStatus(new Date('2026-12-01T04:00:00Z'));
+    assert.equal(lunchGap.isPeak, false);
+    assert.equal(lunchGap.multiplier, 1);
+    assert.equal(lunchGap.reason, 'off-peak-hours');
+    assert.equal(lunchGap.countdown, '2h');
+
+    const evening = getDeepSeekPeakStatus(new Date('2026-12-01T10:00:00Z'));
+    assert.equal(evening.isPeak, false);
+    assert.equal(evening.multiplier, 1);
+});
+
+test('weekends are off-peak in full even during 01:00-10:00 UTC', () => {
+    // Saturday 2026-12-05 and Sunday 2026-12-06
+    const sat = getDeepSeekPeakStatus(new Date('2026-12-05T02:00:00Z'));
+    assert.equal(sat.isPeak, false);
+    assert.equal(sat.reason, 'weekend');
+    assert.equal(sat.multiplier, 1);
+
+    const sun = getDeepSeekPeakStatus(new Date('2026-12-06T08:00:00Z'));
+    assert.equal(sun.isPeak, false);
+    assert.equal(sun.reason, 'weekend');
+    assert.equal(sun.multiplier, 1);
+});
+
+test('Chinese public holidays on weekdays (2026 and 2027) are off-peak in full', () => {
+    // 2026-10-01 is Thursday (National Day)
+    const oct1 = getDeepSeekPeakStatus(new Date('2026-10-01T02:30:00Z'));
+    assert.equal(oct1.isPeak, false);
+    assert.equal(oct1.reason, 'holiday');
+    assert.equal(oct1.multiplier, 1);
+
+    // 2027-02-08 is Monday (Spring Festival)
+    const feb8 = getDeepSeekPeakStatus(new Date('2027-02-08T07:15:00Z'));
+    assert.equal(feb8.isPeak, false);
+    assert.equal(feb8.reason, 'holiday');
+    assert.equal(feb8.multiplier, 1);
+});
+
+test('extra cached holiday dates and fetchHolidayYear override weekday peak status', async () => {
+    const customDate = new Date('2028-05-01T02:00:00Z'); // Monday
+    assert.equal(getDeepSeekPeakStatus(customDate).isPeak, true);
+
+    const mockFetch = async () => ({
+        ok: true,
+        json: async () => ({
+            year: 2028,
+            days: [
+                { name: 'Labor Day', date: '2028-05-01', isOffDay: true },
+                { name: 'Makeup', date: '2028-05-06', isOffDay: false },
+            ],
+        }),
+    });
+
+    const offDays = await fetchHolidayYear(2028, mockFetch);
+    assert.deepEqual(offDays, ['2028-05-01']);
+
+    const withCache = getDeepSeekPeakStatus(customDate, { 2028: offDays });
+    assert.equal(withCache.isPeak, false);
+    assert.equal(withCache.reason, 'holiday');
+});

@@ -1,0 +1,411 @@
+/**
+ * Non-invasive fetch tap for SillyTavern generation requests/responses.
+ * Extracts cached/uncached tokens, API-reported cost, upstream sub-provider,
+ * and applies opt-in OpenRouter Flex (:floor / service_tier) routing.
+ */
+
+import { normalizeSource, stripRoutingVariant } from './constants.js';
+
+const GENERATION_URLS = [
+    '/api/backends/chat-completions/generate',
+    '/api/backends/text-completions/generate',
+];
+
+function toFiniteNumber(val) {
+    if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+    if (typeof val === 'string' && val.trim() !== '') {
+        const n = Number(val);
+        return Number.isFinite(n) ? n : null;
+    }
+    return null;
+}
+
+export function isGenerationUrl(url) {
+    const normalized = String(url || '').toLowerCase();
+    return GENERATION_URLS.some(pattern => normalized.includes(pattern));
+}
+
+/**
+ * Apply opt-in OpenRouter Flex routing to an outbound SillyTavern generation body.
+ * Returns { body, flexRequested, modified }.
+ * @param {object} parsedBody
+ * @param {boolean} openRouterFlex
+ * @returns {{ body: object, flexRequested: boolean, modified: boolean }}
+ */
+export function applyOpenRouterFlexToPayload(parsedBody, openRouterFlex) {
+    if (!parsedBody || typeof parsedBody !== 'object' || !openRouterFlex) {
+        return { body: parsedBody, flexRequested: false, modified: false };
+    }
+
+    const source = normalizeSource(parsedBody.chat_completion_source);
+    const rawModel = typeof parsedBody.model === 'string' ? parsedBody.model.trim() : '';
+
+    if (source === 'openrouter' && rawModel) {
+        if (/:floor$/i.test(rawModel)) {
+            return { body: parsedBody, flexRequested: true, modified: false };
+        }
+        if (/:(?:nitro|free|online|thinking|extended)$/i.test(rawModel)) {
+            return { body: parsedBody, flexRequested: false, modified: false };
+        }
+        return {
+            body: { ...parsedBody, model: `${rawModel}:floor` },
+            flexRequested: true,
+            modified: true,
+        };
+    }
+
+    if (source === 'custom' && String(parsedBody.custom_url || '').toLowerCase().includes('openrouter.ai')) {
+        const existingInclude = typeof parsedBody.custom_include_body === 'string'
+            ? parsedBody.custom_include_body
+            : '';
+        if (/^\s*service_tier\s*:/m.test(existingInclude)) {
+            return {
+                body: parsedBody,
+                flexRequested: /service_tier\s*:\s*["']?flex["']?/i.test(existingInclude),
+                modified: false,
+            };
+        }
+        const nextInclude = existingInclude.trim()
+            ? `${existingInclude.replace(/\s+$/, '')}\nservice_tier: flex`
+            : 'service_tier: flex';
+        return {
+            body: { ...parsedBody, custom_include_body: nextInclude },
+            flexRequested: true,
+            modified: true,
+        };
+    }
+
+    return { body: parsedBody, flexRequested: false, modified: false };
+}
+
+/**
+ * Extract normalized token usage, cache breakdown, cost, and upstream provider
+ * from an API JSON payload (OpenAI, OpenRouter, DeepSeek, Anthropic, llama.cpp).
+ * @param {any} json
+ * @returns {{
+ *   input: number|null,
+ *   cachedInput: number,
+ *   cacheWriteInput: number,
+ *   output: number|null,
+ *   total: number|null,
+ *   reasoningTokens: number|null,
+ *   cost: number|null,
+ *   upstreamProvider: string|null,
+ *   serviceTier: string|null,
+ *   model: string|null,
+ * }|null}
+ */
+export function extractUsageFromPayload(json) {
+    if (!json || typeof json !== 'object') return null;
+
+    const usage = (json.usage && typeof json.usage === 'object')
+        ? json.usage
+        : (json.message?.usage && typeof json.message.usage === 'object' ? json.message.usage : null);
+    const timings = json.timings && typeof json.timings === 'object' ? json.timings : null;
+
+    const upstreamProvider = typeof json.provider === 'string' && json.provider.trim()
+        ? json.provider.trim()
+        : null;
+    const serviceTier = typeof json.service_tier === 'string' && json.service_tier.trim()
+        ? json.service_tier.trim().toLowerCase()
+        : null;
+    const model = typeof json.model === 'string' && json.model.trim()
+        ? stripRoutingVariant(json.model)
+        : null;
+
+    if (!usage && !timings && json.prompt_eval_count === undefined && json.eval_count === undefined) {
+        if (!upstreamProvider && !serviceTier) return null;
+        return {
+            input: null,
+            cachedInput: 0,
+            cacheWriteInput: 0,
+            output: null,
+            total: null,
+            reasoningTokens: null,
+            cost: null,
+            upstreamProvider,
+            serviceTier,
+            model,
+        };
+    }
+
+    const cacheReadRaw =
+        toFiniteNumber(usage?.prompt_tokens_details?.cached_tokens) ??
+        toFiniteNumber(usage?.prompt_cache_hit_tokens) ??
+        toFiniteNumber(usage?.cache_read_input_tokens) ??
+        toFiniteNumber(timings?.cache_n) ??
+        0;
+
+    const cacheWriteRaw =
+        toFiniteNumber(usage?.prompt_tokens_details?.cache_write_tokens) ??
+        toFiniteNumber(usage?.cache_creation_input_tokens) ??
+        0;
+
+    const openaiPrompt = toFiniteNumber(usage?.prompt_tokens);
+    const anthropicInput = toFiniteNumber(usage?.input_tokens);
+
+    let input = null;
+    if (openaiPrompt !== null) {
+        input = openaiPrompt;
+    } else if (anthropicInput !== null) {
+        // Anthropic's input_tokens excludes cache_read_input_tokens and cache_creation_input_tokens
+        input = anthropicInput + Math.max(0, cacheReadRaw) + Math.max(0, cacheWriteRaw);
+    } else {
+        input = toFiniteNumber(timings?.prompt_n) ?? toFiniteNumber(json.prompt_eval_count);
+    }
+
+    const output =
+        toFiniteNumber(usage?.completion_tokens) ??
+        toFiniteNumber(usage?.output_tokens) ??
+        toFiniteNumber(timings?.predicted_n) ??
+        toFiniteNumber(json.eval_count);
+
+    const total =
+        toFiniteNumber(usage?.total_tokens) ??
+        (input !== null && output !== null ? input + output : null);
+
+    const reasoningTokens =
+        toFiniteNumber(usage?.completion_tokens_details?.reasoning_tokens) ??
+        toFiniteNumber(usage?.reasoning_tokens);
+
+    const rawCost =
+        toFiniteNumber(usage?.cost) ??
+        toFiniteNumber(usage?.cost_details?.upstream_inference_cost);
+    const cost = rawCost !== null && rawCost >= 0 ? rawCost : null;
+
+    const cachedInput = input !== null
+        ? Math.min(input, Math.max(0, cacheReadRaw))
+        : Math.max(0, cacheReadRaw);
+    const cacheWriteInput = input !== null
+        ? Math.min(Math.max(0, input - cachedInput), Math.max(0, cacheWriteRaw))
+        : Math.max(0, cacheWriteRaw);
+
+    return {
+        input,
+        cachedInput,
+        cacheWriteInput,
+        output,
+        total,
+        reasoningTokens,
+        cost,
+        upstreamProvider,
+        serviceTier,
+        model,
+    };
+}
+
+/**
+ * Parse raw SSE response text into merged usage & provider metadata.
+ * @param {string} rawSseText
+ */
+export function parseSSEUsage(rawSseText) {
+    if (typeof rawSseText !== 'string' || !rawSseText.trim()) return null;
+
+    let merged = null;
+    const lines = rawSseText.split(/\r?\n/);
+
+    for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+
+        let parsed;
+        try {
+            parsed = JSON.parse(payload);
+        } catch {
+            continue;
+        }
+
+        const chunk = extractUsageFromPayload(parsed);
+        if (!chunk) continue;
+
+        if (!merged) {
+            merged = { ...chunk };
+        } else {
+            if (chunk.input !== null) merged.input = chunk.input;
+            if (chunk.cachedInput > 0 || chunk.input !== null) merged.cachedInput = chunk.cachedInput;
+            if (chunk.cacheWriteInput > 0) merged.cacheWriteInput = chunk.cacheWriteInput;
+            if (chunk.output !== null) merged.output = chunk.output;
+            if (chunk.total !== null) merged.total = chunk.total;
+            if (chunk.reasoningTokens !== null) merged.reasoningTokens = chunk.reasoningTokens;
+            if (chunk.cost !== null) merged.cost = chunk.cost;
+            if (chunk.upstreamProvider) merged.upstreamProvider = chunk.upstreamProvider;
+            if (chunk.serviceTier) merged.serviceTier = chunk.serviceTier;
+            if (chunk.model) merged.model = chunk.model;
+        }
+    }
+
+    return merged;
+}
+
+function inferCustomHostname(customUrl) {
+    if (!customUrl || typeof customUrl !== 'string') return null;
+    try {
+        return new URL(customUrl).hostname || null;
+    } catch {
+        return null;
+    }
+}
+
+let fetchTapInstalled = false;
+let latestPendingCapturePromise = null;
+let latestCapturedBatch = null;
+
+async function consumeClonedResponse(clonedResponse, requestMeta) {
+    try {
+        if (!clonedResponse.ok) return null;
+
+        const contentType = String(clonedResponse.headers?.get('content-type') || '').toLowerCase();
+        const rawText = await clonedResponse.text();
+        if (!rawText) return null;
+
+        let extracted = null;
+        if (contentType.includes('text/event-stream') || rawText.trimStart().startsWith('data:')) {
+            extracted = parseSSEUsage(rawText);
+        } else {
+            const json = JSON.parse(rawText);
+            extracted = extractUsageFromPayload(json);
+        }
+
+        const isFlex = Boolean(
+            requestMeta?.flexRequested ||
+            extracted?.serviceTier === 'flex',
+        );
+
+        const upstreamProvider =
+            extracted?.upstreamProvider ||
+            (requestMeta?.source === 'custom' ? inferCustomHostname(requestMeta.customUrl) : null);
+
+        const batch = {
+            source: requestMeta?.source || 'unknown',
+            model: stripRoutingVariant(requestMeta?.model || extracted?.model || 'unknown'),
+            input: extracted?.input ?? null,
+            cachedInput: extracted?.cachedInput ?? 0,
+            cacheWriteInput: extracted?.cacheWriteInput ?? 0,
+            output: extracted?.output ?? null,
+            total: extracted?.total ?? null,
+            cost: extracted?.cost ?? null,
+            upstreamProvider,
+            serviceTier: extracted?.serviceTier || (isFlex ? 'flex' : null),
+            isFlex,
+            hasTokenCounts: Boolean(
+                extracted &&
+                extracted.input !== null &&
+                extracted.output !== null,
+            ),
+            capturedAt: new Date().toISOString(),
+        };
+
+        latestCapturedBatch = batch;
+        return batch;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Install idempotent window.fetch tap using response.clone().
+ * @param {object} handlers
+ * @param {() => { openRouterFlex?: boolean }} [handlers.getOptions]
+ * @param {() => string} [handlers.getFallbackSource]
+ * @param {(info: { source: string, model: string, timestamp: Date }) => void} [handlers.onOutboundGeneration]
+ * @param {(batch: object) => void} [handlers.onCaptureReady]
+ */
+export function installFetchTap({
+    getOptions = () => ({}),
+    getFallbackSource = () => 'unknown',
+    onOutboundGeneration = null,
+    onCaptureReady = null,
+} = {}) {
+    if (typeof window === 'undefined' || typeof window.fetch !== 'function') {
+        return false;
+    }
+    if (fetchTapInstalled) return true;
+
+    const originalFetch = window.fetch.bind(window);
+    fetchTapInstalled = true;
+
+    window.fetch = async function tutWrappedFetch(input, init) {
+        const url = typeof input === 'string' ? input : input?.url || '';
+        const shouldInspect = isGenerationUrl(url);
+        let nextInit = init;
+        let requestMeta = null;
+
+        if (shouldInspect && init && typeof init.body === 'string') {
+            try {
+                const parsedBody = JSON.parse(init.body);
+                const options = getOptions() || {};
+                const flexResult = applyOpenRouterFlexToPayload(parsedBody, Boolean(options.openRouterFlex));
+
+                if (flexResult.modified) {
+                    nextInit = { ...init, body: JSON.stringify(flexResult.body) };
+                }
+
+                const source = normalizeSource(
+                    parsedBody.chat_completion_source ||
+                    (typeof getFallbackSource === 'function' ? getFallbackSource() : 'unknown'),
+                );
+                const model = stripRoutingVariant(parsedBody.model || 'unknown');
+
+                requestMeta = {
+                    source,
+                    model,
+                    customUrl: parsedBody.custom_url || null,
+                    flexRequested: flexResult.flexRequested,
+                };
+
+                latestCapturedBatch = null;
+                latestPendingCapturePromise = null;
+
+                if (typeof onOutboundGeneration === 'function') {
+                    try {
+                        onOutboundGeneration({ source, model, timestamp: new Date() });
+                    } catch {
+                        // Never block outbound generation
+                    }
+                }
+            } catch {
+                requestMeta = null;
+            }
+        }
+
+        const response = await originalFetch(input, nextInit);
+
+        if (shouldInspect && response && typeof response.clone === 'function') {
+            const cloned = response.clone();
+            const capturePromise = consumeClonedResponse(cloned, requestMeta).then((batch) => {
+                if (batch && typeof onCaptureReady === 'function') {
+                    onCaptureReady(batch);
+                }
+                return batch;
+            });
+            latestPendingCapturePromise = capturePromise;
+        }
+
+        return response;
+    };
+
+    return true;
+}
+
+/**
+ * Wait briefly for any in-flight cloned response stream to finish parsing.
+ * @param {number} [timeoutMs=1500]
+ * @returns {Promise<object|null>}
+ */
+export async function awaitLatestCapture(timeoutMs = 1500) {
+    if (!latestPendingCapturePromise) {
+        return latestCapturedBatch;
+    }
+    const timeoutPromise = new Promise((resolve) => {
+        setTimeout(() => resolve(latestCapturedBatch), timeoutMs);
+    });
+    const result = await Promise.race([latestPendingCapturePromise, timeoutPromise]);
+    return result || latestCapturedBatch;
+}
+
+export function resetCaptureState() {
+    latestPendingCapturePromise = null;
+    latestCapturedBatch = null;
+}

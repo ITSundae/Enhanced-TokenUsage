@@ -5,7 +5,8 @@
     "optional": [],
     "js": "index.js",
     "css": "style.css",
-    "author": "Vibecoder9000",
-    "version": "1.2.0",
-    "auto_update": true
+    "author": "Vibecoder9000 (Fork by ITSundae)",
+    "version": "2.0.0",
+    "auto_update": true,
+    "homePage": "https://github.com/ITSundae/Enhanced-TokenUsage"
 }
