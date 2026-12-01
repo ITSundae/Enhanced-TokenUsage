@@ -58,6 +58,7 @@ const defaultSettings = {
     lastNotifiedPeakWindow: null,
     options: { ...DEFAULT_OPTIONS },
     floatingPanel: { ...DEFAULT_FLOATING_PANEL },
+    chartWidths: { drawer: 0, floating: 0 },
     usage: serializeUsage(createEmptyRuntime()),
 };
 
@@ -92,6 +93,9 @@ function loadSettings() {
     }
     for (const [k, v] of Object.entries(DEFAULT_FLOATING_PANEL)) {
         if (settings.floatingPanel[k] === undefined) settings.floatingPanel[k] = v;
+    }
+    if (!settings.chartWidths || typeof settings.chartWidths !== 'object') {
+        settings.chartWidths = { drawer: 0, floating: 0 };
     }
 
     const needsMigration = !settings.usage || settings.usage.v !== 3;
@@ -335,6 +339,12 @@ function recordUsage(inputTokens, outputTokens, _chatId = null, modelId = null, 
     addBucketUsage(usageRuntime.byDay[dayKey], delta);
 
     if (compositeKey) {
+        if (!usageRuntime.session.models) usageRuntime.session.models = {};
+        if (!usageRuntime.session.models[compositeKey]) {
+            usageRuntime.session.models[compositeKey] = createEmptyBucket();
+        }
+        addBucketUsage(usageRuntime.session.models[compositeKey], delta);
+
         if (!usageRuntime.byDay[dayKey].models) usageRuntime.byDay[dayKey].models = {};
         if (!usageRuntime.byDay[dayKey].models[compositeKey]) {
             usageRuntime.byDay[dayKey].models[compositeKey] = createEmptyBucket();
@@ -416,6 +426,7 @@ function getPeriodFinancials() {
         return { cost, cacheSavings };
     };
 
+    const session = sumDayModels(usageRuntime.session);
     const today = sumDayModels(usageRuntime.byDay[todayKey]);
     const thisWeek = { cost: 0, cacheSavings: 0 };
     const thisMonth = { cost: 0, cacheSavings: 0 };
@@ -441,7 +452,7 @@ function getPeriodFinancials() {
         allTime.cacheSavings += fin.cacheSavings;
     }
 
-    return { today, thisWeek, thisMonth, allTime };
+    return { session, today, thisWeek, thisMonth, allTime };
 }
 
 function getUsageForRange(startDate, endDate) {
@@ -455,7 +466,7 @@ function getUsageForRange(startDate, endDate) {
 }
 
 function resetSession() {
-    usageRuntime.session = createEmptyBucket({ startTime: new Date().toISOString() });
+    usageRuntime.session = createEmptyBucket({ startTime: new Date().toISOString(), models: {} });
     persistUsage();
     eventSource.emit('tokenUsageUpdated', getUsageStats());
 }
@@ -964,6 +975,17 @@ jQuery(async () => {
             const settings = getSettings();
             Object.assign(settings.floatingPanel, patch);
             saveSettings();
+        },
+        getSavedChartWidth: (mode) => Number(getSettings().chartWidths?.[mode]) || 0,
+        saveChartWidth: (mode, width) => {
+            const settings = getSettings();
+            if (!settings.chartWidths || typeof settings.chartWidths !== 'object') {
+                settings.chartWidths = { drawer: 0, floating: 0 };
+            }
+            if (width > 10 && settings.chartWidths[mode] !== width) {
+                settings.chartWidths[mode] = width;
+                saveSettings();
+            }
         },
         refreshPricing: handleRefreshPricing,
         exportCsv: exportUsageCsv,

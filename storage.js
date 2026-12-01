@@ -38,7 +38,7 @@ export function createEmptyBucket(extra = {}) {
 
 export function createEmptyRuntime() {
     return {
-        session: createEmptyBucket({ startTime: null }),
+        session: createEmptyBucket({ startTime: null, models: {} }),
         allTime: createEmptyBucket(),
         byDay: {},
         byModel: {},
@@ -263,6 +263,9 @@ export function deserializeUsage(compact) {
     }
 
     runtime.session = { ...createEmptyRuntime().session, ...(compact.session || {}) };
+    if (!runtime.session.models || typeof runtime.session.models !== 'object') {
+        runtime.session.models = {};
+    }
     runtime.allTime = { ...createEmptyRuntime().allTime, ...(compact.allTime || {}) };
 
     const models = Array.isArray(compact.models) ? compact.models : [];

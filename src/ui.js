@@ -254,11 +254,14 @@ function hideDayTooltip() {
 
 // --- Dashboard Template & Instance Controller ---
 
-function renderStatCardHtml(title, periodKey) {
+function renderStatCardHtml(title, periodKey, { extraClass = '', extraHeadHtml = '' } = {}) {
     return `
-        <div class="tut-stat-card" data-tut-card="${periodKey}">
+        <div class="tut-stat-card ${extraClass}" data-tut-card="${periodKey}">
             <div class="tut-stat-card-head">
-                <span class="tut-stat-title">${escapeHtml(title)}</span>
+                <div class="tut-stat-title-wrap">
+                    <span class="tut-stat-title">${escapeHtml(title)}</span>
+                    ${extraHeadHtml}
+                </div>
                 <div class="tut-stat-cost-wrap">
                     <span class="tut-stat-saved tut-num" data-tut="${periodKey}-saved" style="display:none;"></span>
                     <span class="tut-stat-cost tut-num" data-tut="${periodKey}-cost">$0.00</span>
@@ -313,6 +316,12 @@ function buildDashboardMarkup() {
                 <div class="tut-chart-canvas" data-tut="chart-canvas"></div>
                 <div class="tut-chart-legend" data-tut="chart-legend" style="display:none;"></div>
             </div>
+
+            <!-- Current Session Card -->
+            ${renderStatCardHtml('Current Session', 'session', {
+                extraClass: 'tut-session-card',
+                extraHeadHtml: '<span class="tut-session-since" data-tut="session-since"></span>',
+            })}
 
             <!-- Stats Grid -->
             <div class="tut-stats-grid">
@@ -527,10 +536,24 @@ export function mountExtensionUI(controller) {
             }
         };
 
+        applyPeriod('session', stats.session || {}, costs.session || { cost: 0, cacheSavings: 0 });
         applyPeriod('today', stats.today, costs.today);
         applyPeriod('week', stats.thisWeek, costs.thisWeek);
         applyPeriod('month', stats.thisMonth, costs.thisMonth);
         applyPeriod('alltime', stats.allTime, costs.allTime);
+
+        const sinceEl = q(root, 'session-since');
+        if (sinceEl) {
+            const startIso = stats.session?.startTime;
+            if (startIso) {
+                const dt = new Date(startIso);
+                sinceEl.textContent = Number.isNaN(dt.getTime())
+                    ? ''
+                    : `Since ${dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+            } else {
+                sinceEl.textContent = '';
+            }
+        }
     }
 
     function updatePeakBanner(root) {
@@ -649,11 +672,29 @@ export function mountExtensionUI(controller) {
         }
 
         // Render SVG
-        canvas.innerHTML = '';
         const rect = canvas.getBoundingClientRect();
-        const width = rect.width || 440;
-        const height = rect.height || 240;
-        if (width <= 10 || height <= 10) return;
+        const liveW = Math.round(rect.width || 0);
+        const liveH = Math.round(rect.height || 0);
+
+        if (liveW > 10 && liveH > 10) {
+            instance.lastKnownWidth = liveW;
+            instance.lastKnownHeight = liveH;
+            controller.saveChartWidth?.(instance.mode, liveW);
+        }
+
+        const savedW = controller.getSavedChartWidth?.(instance.mode) || 0;
+        const width = liveW > 10 ? liveW : (instance.lastKnownWidth || savedW || 0);
+        const height = liveH > 10 ? liveH : (instance.lastKnownHeight || 240);
+
+        if (width <= 10 || height <= 10) {
+            instance.renderedWidth = 0;
+            return;
+        }
+
+        // If rendered while hidden (liveW <= 10), keep renderedWidth = 0 so ResizeObserver
+        // immediately re-renders at exact live dimensions once reopened.
+        instance.renderedWidth = liveW > 10 ? width : 0;
+        canvas.innerHTML = '';
 
         const margin = { top: 10, right: 10, bottom: 26, left: isCurrency ? 50 : 48 };
         const chartW = Math.max(40, width - margin.left - margin.right);
@@ -1079,7 +1120,13 @@ export function mountExtensionUI(controller) {
 
     function createDashboardInstance(hostEl, mode) {
         hostEl.innerHTML = buildDashboardMarkup();
-        const instance = { root: hostEl, mode };
+        const instance = {
+            root: hostEl,
+            mode,
+            lastKnownWidth: controller.getSavedChartWidth?.(mode) || 0,
+            lastKnownHeight: 240,
+            renderedWidth: 0,
+        };
         instances.add(instance);
 
         // Wire toolbar controls
@@ -1158,12 +1205,10 @@ export function mountExtensionUI(controller) {
         // ResizeObserver per chart canvas so opening collapsed drawers or resizing floating panel re-renders cleanly
         const canvas = q(hostEl, 'chart-canvas');
         if (canvas && typeof ResizeObserver !== 'undefined') {
-            let lastW = 0;
             const ro = new ResizeObserver((entries) => {
                 for (const entry of entries) {
-                    const w = entry.contentRect.width;
-                    if (w > 10 && Math.abs(w - lastW) > 4) {
-                        lastW = w;
+                    const w = Math.round(entry.contentRect.width || 0);
+                    if (w > 10 && Math.abs(w - instance.renderedWidth) > 2) {
                         renderChartForInstance(instance);
                     }
                 }

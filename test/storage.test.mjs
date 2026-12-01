@@ -87,12 +87,14 @@ test('v3 serializeUsage and deserializeUsage preserve cached, peak, flex, and su
         },
     });
     runtime.byModel['openrouter::deepseek/deepseek-v4-pro'] = bucket;
+    runtime.session.models['openrouter::deepseek/deepseek-v4-pro'] = bucket;
 
     const compact = serializeUsage(runtime);
     assert.equal(compact.v, 3);
     assert.deepEqual(compact.subs, ['DeepInfra', 'Chutes']);
 
     const restored = deserializeUsage(compact);
+    assert.equal(restored.session.models['openrouter::deepseek/deepseek-v4-pro'].input, 15000);
     const modelBucket = restored.byDay['2026-12-01'].models['openrouter::deepseek/deepseek-v4-pro'];
     assert.equal(modelBucket.input, 15000);
     assert.equal(modelBucket.cachedInput, 11000);
