@@ -30,6 +30,7 @@ import {
 } from './src/constants.js';
 import { getDeepSeekPeakStatus } from './src/deepseek-peak.js';
 import {
+    computeQuickPeriodSummary,
     evaluateBucketFinancials,
     migrateLegacyPriceAndColorMaps,
     refreshAllPricing,
@@ -960,6 +961,11 @@ jQuery(async () => {
         getSettings,
         getStats: getUsageStats,
         getPeriodFinancials,
+        getQuickCostSummary: (period) => computeQuickPeriodSummary(
+            usageRuntime,
+            getSettings(),
+            period || getSettings().options?.wandCostPeriod || '1d',
+        ),
         getActiveSourceInfo,
         getDayKey,
         getModelColor,

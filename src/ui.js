@@ -368,6 +368,17 @@ function buildDashboardMarkup() {
                                 <option value="off">Off (banner only)</option>
                             </select>
                         </div>
+
+                        <div class="tut-select-group">
+                            <label class="tut-peak-alert-label"><b>Chat Bar Cost View</b></label>
+                            <select data-tut="wand-period-select" title="Select whether the Chat Bar Extensions menu badge displays Current Session or a selected time period">
+                                <option value="1d">Current day (Today)</option>
+                                <option value="session">Current session</option>
+                                <option value="7d">7D period</option>
+                                <option value="30d">30D period</option>
+                                <option value="365d">365D period</option>
+                            </select>
+                        </div>
                     </div>
 
                     <div class="tut-config-subheader">Model Colors &amp; Pricing ($USD/1m tokens)</div>
@@ -580,20 +591,22 @@ export function mountExtensionUI(controller) {
 
         let detailText = '';
         if (peak.isPeak) {
-            detailText = `+100% peak-hour rate active &middot; Normal pricing resumes in <b>${escapeHtml(peak.countdown)}</b>`;
+            detailText = `Normal pricing in <b>${escapeHtml(peak.countdown)}</b>`;
         } else if (peak.reason === 'weekend') {
-            detailText = `Weekend &mdash; Normal pricing all day &middot; Next 2&times; peak surcharge in <b>${escapeHtml(peak.countdown)}</b>`;
+            detailText = `Weekend &middot; Next peak window in <b>${escapeHtml(peak.countdown)}</b>`;
         } else if (peak.reason === 'holiday') {
-            detailText = `Chinese holiday &mdash; Normal pricing all day &middot; Next 2&times; peak surcharge in <b>${escapeHtml(peak.countdown)}</b>`;
+            detailText = `Chinese holiday &middot; Next peak window in <b>${escapeHtml(peak.countdown)}</b>`;
         } else {
-            detailText = `Next 2&times; peak surcharge in <b>${escapeHtml(peak.countdown)}</b>`;
+            detailText = `Next peak window in <b>${escapeHtml(peak.countdown)}</b>`;
         }
 
         banner.innerHTML = `
-            <span class="tut-peak-pill">${pillText}</span>
-            <div class="tut-peak-meta">
-                <span>${detailText}</span>
-                <span style="opacity:0.7;">Peak tax (2&times;): ${escapeHtml(peak.localScheduleText)}</span>
+            <div class="tut-peak-top">
+                <span class="tut-peak-pill">${pillText}</span>
+                <span class="tut-peak-countdown">${detailText}</span>
+            </div>
+            <div class="tut-peak-schedule">
+                <span class="tut-peak-schedule-label">Peak Pricing (local):</span> ${escapeHtml(peak.localScheduleText)}
             </div>
         `;
     }
@@ -1059,6 +1072,9 @@ export function mountExtensionUI(controller) {
         const notifySel = q(root, 'peak-notify-select');
         if (notifySel) notifySel.value = settings.options?.peakNotifyMode || 'window';
 
+        const wandSel = q(root, 'wand-period-select');
+        if (wandSel) wandSel.value = settings.options?.wandCostPeriod || '1d';
+
         const refreshLabel = q(root, 'refresh-label');
         if (refreshLabel) {
             refreshLabel.textContent = isSyncingPrices
@@ -1084,29 +1100,29 @@ export function mountExtensionUI(controller) {
     }
 
     function updateWandAndFloatingChrome() {
-        const costs = controller.getPeriodFinancials();
-        const stats = controller.getStats();
+        const quick = controller.getQuickCostSummary();
         const sourceInfo = controller.getActiveSourceInfo();
         const settings = controller.getSettings();
         const peak = sourceInfo.isDeepSeek
             ? getDeepSeekPeakStatus(new Date(), settings.holidayCache)
             : null;
 
-        const todayCostStr = formatUsd(costs.today.cost);
+        const quickCostStr = formatUsd(quick.cost);
         const wandBadge = document.querySelector('[data-tut-wand-badge]');
         if (wandBadge) {
+            wandBadge.title = `${quick.label}: $${quick.cost.toFixed(4)} (${formatExactNumber(quick.tokens)} tokens)`;
             wandBadge.innerHTML = peak?.isPeak
-                ? `${escapeHtml(todayCostStr)} <span class="tut-wand-peak-dot" title="DeepSeek Peak Surcharge active (2x rate)">2&times;</span>`
-                : escapeHtml(todayCostStr);
+                ? `${escapeHtml(quickCostStr)} <span class="tut-wand-peak-dot" title="DeepSeek Peak Surcharge active (2x rate)">2&times;</span>`
+                : escapeHtml(quickCostStr);
         }
 
         if (floatingPanelEl) {
             const miniEl = floatingPanelEl.querySelector('[data-tut-floating-mini]');
             if (miniEl) {
-                const tokStr = formatCompactNumber(stats.today.total || 0);
+                const tokStr = formatCompactNumber(quick.tokens || 0);
                 miniEl.innerHTML = peak?.isPeak
-                    ? `${escapeHtml(tokStr)} &middot; ${escapeHtml(todayCostStr)} <span class="tut-wand-peak-dot">2&times;</span>`
-                    : `${escapeHtml(tokStr)} &middot; ${escapeHtml(todayCostStr)}`;
+                    ? `${escapeHtml(tokStr)} &middot; ${escapeHtml(quickCostStr)} <span class="tut-wand-peak-dot">2&times;</span>`
+                    : `${escapeHtml(tokStr)} &middot; ${escapeHtml(quickCostStr)}`;
             }
         }
     }
@@ -1174,6 +1190,14 @@ export function mountExtensionUI(controller) {
         if (notifySel) {
             notifySel.addEventListener('change', () => {
                 controller.setOption('peakNotifyMode', notifySel.value);
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        const wandSel = q(hostEl, 'wand-period-select');
+        if (wandSel) {
+            wandSel.addEventListener('change', () => {
+                controller.setOption('wandCostPeriod', wandSel.value);
                 refreshAllInstances({ skipConfigRebuild: true });
             });
         }
@@ -1249,7 +1273,7 @@ export function mountExtensionUI(controller) {
         const maxY = Math.max(8, window.innerHeight - 48);
         const curX = Number.parseFloat(panel.style.left);
         const curY = Number.parseFloat(panel.style.top);
-        const x = Number.isFinite(curX) ? Math.min(Math.max(8, curX), maxX) : Math.max(16, Math.round((window.innerWidth - 560) / 2));
+        const x = Number.isFinite(curX) ? Math.min(Math.max(8, curX), maxX) : Math.max(16, Math.round((window.innerWidth - 640) / 2));
         const y = Number.isFinite(curY) ? Math.min(Math.max(8, curY), maxY) : 64;
         panel.style.left = `${x}px`;
         panel.style.top = `${y}px`;
@@ -1271,7 +1295,7 @@ export function mountExtensionUI(controller) {
             panel.style.left = `${fpSettings.x}px`;
             panel.style.top = `${fpSettings.y}px`;
         } else {
-            panel.style.left = `${Math.max(16, Math.round((window.innerWidth - 560) / 2))}px`;
+            panel.style.left = `${Math.max(16, Math.round((window.innerWidth - 640) / 2))}px`;
             panel.style.top = '64px';
         }
 

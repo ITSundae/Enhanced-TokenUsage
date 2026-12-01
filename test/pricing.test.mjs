@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+    computeQuickPeriodSummary,
     evaluateBucketFinancials,
     migrateLegacyPriceAndColorMaps,
     refreshAllPricing,
@@ -182,4 +183,52 @@ test('migrateLegacyPriceAndColorMaps clears wrong DeepSeek dict overrides while 
     assert.equal(settings.modelPrices['deepseek::deepseek-flash'], undefined);
     assert.equal(settings.modelPrices['claude::claude-opus-5'].manualLocked, true);
     assert.equal(settings.modelPrices['claude::claude-opus-5'].in, 12.34);
+});
+
+test('computeQuickPeriodSummary evaluates session, 1d, 7d, 30d, and 365d rolling windows', () => {
+    const now = new Date(2026, 11, 1, 14, 0, 0);
+    const dayKeyOffset = (daysAgo) => {
+        const d = new Date(now);
+        d.setDate(d.getDate() - daysAgo);
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+    };
+
+    const makeDay = (cost) => ({
+        input: 1000,
+        output: 500,
+        models: {
+            'openrouter::openai/gpt-5.2': { input: 1000, output: 500, cost, costedInput: 1000, costedOutput: 500 },
+        },
+    });
+
+    const runtime = {
+        session: makeDay(0.05),
+        byDay: {
+            [dayKeyOffset(0)]: makeDay(0.10),
+            [dayKeyOffset(3)]: makeDay(0.20),
+            [dayKeyOffset(15)]: makeDay(0.40),
+            [dayKeyOffset(100)]: makeDay(0.80),
+            [dayKeyOffset(400)]: makeDay(9.99),
+        },
+    };
+
+    const d1 = computeQuickPeriodSummary(runtime, {}, '1d', now);
+    assert.ok(Math.abs(d1.cost - 0.10) < 1e-9);
+    assert.equal(d1.label, 'Current Day');
+
+    const sess = computeQuickPeriodSummary(runtime, {}, 'session', now);
+    assert.ok(Math.abs(sess.cost - 0.05) < 1e-9);
+    assert.equal(sess.label, 'Current Session');
+
+    const d7 = computeQuickPeriodSummary(runtime, {}, '7d', now);
+    assert.ok(Math.abs(d7.cost - 0.30) < 1e-9);
+
+    const d30 = computeQuickPeriodSummary(runtime, {}, '30d', now);
+    assert.ok(Math.abs(d30.cost - 0.70) < 1e-9);
+
+    const d365 = computeQuickPeriodSummary(runtime, {}, '365d', now);
+    assert.ok(Math.abs(d365.cost - 1.50) < 1e-9);
 });

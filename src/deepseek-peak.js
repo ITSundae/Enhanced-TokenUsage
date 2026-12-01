@@ -146,7 +146,7 @@ export function getLocalPeakScheduleText(refDate = new Date()) {
         const w1End = fmt.format(new Date(Date.UTC(y, m, d, 4, 0, 0)));
         const w2Start = fmt.format(new Date(Date.UTC(y, m, d, 6, 0, 0)));
         const w2End = fmt.format(new Date(Date.UTC(y, m, d, 10, 0, 0)));
-        return `${w1Start}–${w1End} & ${w2Start}–${w2End} local`;
+        return `${w1Start}–${w1End} & ${w2Start}–${w2End}`;
     } catch {
         return '01:00–04:00 & 06:00–10:00 UTC';
     }

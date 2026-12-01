@@ -9,6 +9,7 @@ export const DEFAULT_OPTIONS = {
     peakNotifyMode: 'window', // 'window' | 'every' | 'off'
     chartMetric: 'tokens',    // 'tokens' | 'cost'
     chartRange: 30,           // 7 | 30 | 90 | 365
+    wandCostPeriod: '1d',     // '1d' | 'session' | '7d' | '30d' | '365d'
 };
 
 export const DEFAULT_FLOATING_PANEL = {
@@ -16,7 +17,7 @@ export const DEFAULT_FLOATING_PANEL = {
     isMinimized: false,
     x: null,
     y: null,
-    width: 560,
+    width: 640,
 };
 
 /**

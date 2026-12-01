@@ -906,3 +906,77 @@ export function migrateLegacyPriceAndColorMaps(settings) {
     }
     settings.modelPrices = migratedPrices;
 }
+
+function localDayKey(date) {
+    const y = date.getFullYear();
+    const m = String(date.getMonth() + 1).padStart(2, '0');
+    const d = String(date.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+}
+
+function sumBucketModels(containerBucket, settings) {
+    let cost = 0;
+    let cacheSavings = 0;
+    const models = containerBucket?.models || {};
+    const entries = Object.entries(models);
+    if (entries.length > 0) {
+        for (const [modelKey, bucket] of entries) {
+            const fin = evaluateBucketFinancials(bucket, modelKey, settings);
+            cost += fin.cost;
+            cacheSavings += fin.cacheSavings;
+        }
+    } else if (Number.isFinite(containerBucket?.cost)) {
+        cost += containerBucket.cost;
+    }
+    const tokens = (containerBucket?.input || 0) + (containerBucket?.output || 0);
+    return { cost, cacheSavings, tokens };
+}
+
+/**
+ * Compute cost, cache savings, and token totals for the Chat Bar quick cost pill.
+ * @param {object} usageRuntime
+ * @param {object} settings
+ * @param {'1d'|'session'|'7d'|'30d'|'365d'} [period='1d']
+ * @param {Date} [now]
+ * @returns {{ period: string, label: string, cost: number, cacheSavings: number, tokens: number }}
+ */
+export function computeQuickPeriodSummary(usageRuntime, settings = {}, period = '1d', now = new Date()) {
+    const cleanPeriod = String(period || '1d').toLowerCase();
+
+    if (cleanPeriod === 'session') {
+        const res = sumBucketModels(usageRuntime?.session, settings);
+        return { period: 'session', label: 'Current Session', ...res };
+    }
+
+    const periodMap = {
+        '1d': { days: 1, label: 'Current Day' },
+        '7d': { days: 7, label: 'Last 7D' },
+        '30d': { days: 30, label: 'Last 30D' },
+        '365d': { days: 365, label: 'Last 365D' },
+    };
+    const spec = periodMap[cleanPeriod] || periodMap['1d'];
+    const normalizedPeriod = periodMap[cleanPeriod] ? cleanPeriod : '1d';
+
+    let cost = 0;
+    let cacheSavings = 0;
+    let tokens = 0;
+
+    for (let i = 0; i < spec.days; i++) {
+        const d = new Date(now);
+        d.setDate(d.getDate() - i);
+        const dayBucket = usageRuntime?.byDay?.[localDayKey(d)];
+        if (!dayBucket) continue;
+        const daySum = sumBucketModels(dayBucket, settings);
+        cost += daySum.cost;
+        cacheSavings += daySum.cacheSavings;
+        tokens += daySum.tokens;
+    }
+
+    return {
+        period: normalizedPeriod,
+        label: spec.label,
+        cost,
+        cacheSavings,
+        tokens,
+    };
+}
