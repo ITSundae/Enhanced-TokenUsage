@@ -160,6 +160,109 @@ function isPeakDayUTC(date, holidaySet) {
     return { ok: true, reason: 'weekday' };
 }
 
+function getLocalDayStr(date = new Date()) {
+    const y = date.getFullYear();
+    const m = String(date.getMonth() + 1).padStart(2, '0');
+    const d = String(date.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+}
+
+export function getChineseHolidayInfo(dateStr) {
+    if (typeof dateStr !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+        return {
+            id: 'cn-holiday',
+            name: 'Chinese Public Holiday',
+            greeting: 'Chinese Public Holiday — DeepSeek peak pricing is suspended today.',
+        };
+    }
+
+    // 2025 combined Golden Week + Mid-Autumn had Oct 6 as Mid-Autumn
+    if (dateStr === '2025-10-06') {
+        return {
+            id: 'mid-autumn',
+            name: 'Mid-Autumn Festival',
+            greeting: 'Happy Mid-Autumn Festival! DeepSeek peak pricing is suspended for the holiday.',
+        };
+    }
+
+    const mmdd = dateStr.slice(5);
+    if (mmdd >= '01-01' && mmdd <= '01-05') {
+        return {
+            id: 'new-year',
+            name: "New Year's Day",
+            greeting: "Happy New Year! DeepSeek peak pricing is suspended for the holiday.",
+        };
+    }
+    if (mmdd >= '01-20' && mmdd <= '02-28') {
+        return {
+            id: 'spring-festival',
+            name: 'Lunar New Year',
+            greeting: 'Happy Lunar New Year! DeepSeek peak pricing is suspended for Spring Festival.',
+        };
+    }
+    if (mmdd >= '04-01' && mmdd <= '04-10') {
+        return {
+            id: 'qingming',
+            name: 'Qingming Festival',
+            greeting: 'Observing Qingming Festival — DeepSeek peak pricing is suspended today.',
+        };
+    }
+    if (mmdd >= '05-01' && mmdd <= '05-07') {
+        return {
+            id: 'labor-day',
+            name: 'Labor Day',
+            greeting: 'Happy Labor Day! DeepSeek peak pricing is suspended for the holiday.',
+        };
+    }
+    if (mmdd >= '05-25' && mmdd <= '06-30') {
+        return {
+            id: 'dragon-boat',
+            name: 'Dragon Boat Festival',
+            greeting: 'Wishing you well this Dragon Boat Festival! DeepSeek peak pricing is suspended.',
+        };
+    }
+    if (mmdd >= '09-01' && mmdd <= '09-30') {
+        return {
+            id: 'mid-autumn',
+            name: 'Mid-Autumn Festival',
+            greeting: 'Happy Mid-Autumn Festival! DeepSeek peak pricing is suspended for the holiday.',
+        };
+    }
+    if (mmdd >= '10-01' && mmdd <= '10-10') {
+        return {
+            id: 'national-day',
+            name: 'National Day Holiday',
+            greeting: 'Happy Golden Week! DeepSeek peak pricing is suspended for National Day.',
+        };
+    }
+
+    return {
+        id: 'cn-holiday',
+        name: 'Chinese Public Holiday',
+        greeting: 'Chinese Public Holiday — DeepSeek peak pricing is suspended today.',
+    };
+}
+
+export function isDeepSeekPromoOverrideActive(now = new Date(), deepseekSettings = {}) {
+    if (!deepseekSettings || !deepseekSettings.disablePeakPricing) {
+        return { active: false, expired: false, promoEndBy: '' };
+    }
+    const endBy = typeof deepseekSettings.promoEndBy === 'string' ? deepseekSettings.promoEndBy.trim() : '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(endBy)) {
+        const localDateStr = getLocalDayStr(now);
+        const utcDateStr = now.toISOString().slice(0, 10);
+        // Active if neither local date nor UTC date is needed to block; check localDateStr > endBy
+        if (localDateStr > endBy && utcDateStr > endBy) {
+            return { active: false, expired: true, promoEndBy: endBy };
+        }
+        // Per plan: active while localDateStr <= endBy
+        if (localDateStr > endBy) {
+            return { active: false, expired: true, promoEndBy: endBy };
+        }
+    }
+    return { active: true, expired: false, promoEndBy: endBy };
+}
+
 function findNextPeakStart(now, holidaySet) {
     const startYear = now.getUTCFullYear();
     const startMonth = now.getUTCMonth();
@@ -184,10 +287,17 @@ function findNextPeakStart(now, holidaySet) {
  * Compute DeepSeek Peak vs. Off-Peak status for any timestamp.
  * @param {Date} [now]
  * @param {Record<string|number, string[]>} [extraHolidayDates]
+ * @param {{ disablePeakPricing?: boolean, promoEndBy?: string }} [deepseekSettings]
  * @returns {{
  *   isPeak: boolean,
  *   multiplier: number,
- *   reason: 'peak-w1'|'peak-w2'|'weekend'|'holiday'|'off-peak-hours',
+ *   reason: 'peak-w1'|'peak-w2'|'weekend'|'holiday'|'promo-disabled'|'off-peak-hours',
+ *   promoActive: boolean,
+ *   promoEndBy: string,
+ *   holidayName: string|null,
+ *   holidayGreeting: string|null,
+ *   exceptionMessage: string|null,
+ *   wouldBePeakWindow: string|null,
  *   windowName: string|null,
  *   peakWindowId: string|null,
  *   utcDateStr: string,
@@ -197,12 +307,41 @@ function findNextPeakStart(now, holidaySet) {
  *   localScheduleText: string,
  * }}
  */
-export function getDeepSeekPeakStatus(now = new Date(), extraHolidayDates = {}) {
+export function getDeepSeekPeakStatus(now = new Date(), extraHolidayDates = {}, deepseekSettings = {}) {
     const holidaySet = buildHolidaySet(extraHolidayDates);
     const utcDateStr = now.toISOString().slice(0, 10);
     const dayCheck = isPeakDayUTC(now, holidaySet);
     const utcMinutes = now.getUTCHours() * 60 + now.getUTCMinutes();
     const localScheduleText = getLocalPeakScheduleText(now);
+    const holidayInfo = dayCheck.reason === 'holiday' ? getChineseHolidayInfo(utcDateStr) : null;
+    const promo = isDeepSeekPromoOverrideActive(now, deepseekSettings);
+    const wouldBePeakWindow = utcMinutes >= 60 && utcMinutes < 240
+        ? '01:00–04:00 UTC'
+        : (utcMinutes >= 360 && utcMinutes < 600 ? '06:00–10:00 UTC' : null);
+
+    if (promo.active) {
+        const exceptionMessage = promo.promoEndBy
+            ? `Peak surcharge manually disabled through ${promo.promoEndBy}.`
+            : 'Peak surcharge manually disabled (promotional override).';
+        return {
+            isPeak: false,
+            multiplier: 1,
+            reason: dayCheck.reason === 'holiday' ? 'holiday' : 'promo-disabled',
+            promoActive: true,
+            promoEndBy: promo.promoEndBy,
+            holidayName: holidayInfo?.name || null,
+            holidayGreeting: holidayInfo?.greeting || null,
+            exceptionMessage,
+            wouldBePeakWindow,
+            windowName: null,
+            peakWindowId: null,
+            utcDateStr,
+            nextChangeDate: null,
+            msUntilChange: 0,
+            countdown: '—',
+            localScheduleText,
+        };
+    }
 
     if (dayCheck.ok) {
         if (utcMinutes >= 60 && utcMinutes < 240) {
@@ -212,6 +351,12 @@ export function getDeepSeekPeakStatus(now = new Date(), extraHolidayDates = {}) 
                 isPeak: true,
                 multiplier: 2,
                 reason: 'peak-w1',
+                promoActive: false,
+                promoEndBy: '',
+                holidayName: null,
+                holidayGreeting: null,
+                exceptionMessage: null,
+                wouldBePeakWindow,
                 windowName: '01:00–04:00 UTC',
                 peakWindowId: `${utcDateStr}-W1`,
                 utcDateStr,
@@ -229,6 +374,12 @@ export function getDeepSeekPeakStatus(now = new Date(), extraHolidayDates = {}) 
                 isPeak: true,
                 multiplier: 2,
                 reason: 'peak-w2',
+                promoActive: false,
+                promoEndBy: '',
+                holidayName: null,
+                holidayGreeting: null,
+                exceptionMessage: null,
+                wouldBePeakWindow,
                 windowName: '06:00–10:00 UTC',
                 peakWindowId: `${utcDateStr}-W2`,
                 utcDateStr,
@@ -247,6 +398,12 @@ export function getDeepSeekPeakStatus(now = new Date(), extraHolidayDates = {}) 
         isPeak: false,
         multiplier: 1,
         reason: dayCheck.ok ? 'off-peak-hours' : dayCheck.reason,
+        promoActive: false,
+        promoEndBy: '',
+        holidayName: holidayInfo?.name || null,
+        holidayGreeting: holidayInfo?.greeting || null,
+        exceptionMessage: holidayInfo?.greeting || null,
+        wouldBePeakWindow,
         windowName: null,
         peakWindowId: null,
         utcDateStr,

@@ -1,0 +1,128 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DEFAULT_DISPLAY_SETTINGS, PERIOD_DEFS } from '../src/constants.js';
+import {
+    computeChartSeriesForData,
+    createResetAllCountdown,
+    pickAposematicResetColor,
+} from '../src/ui.js';
+import { addBucketUsage, createEmptyBucket } from '../storage.js';
+
+test('DEFAULT_DISPLAY_SETTINGS enables Session and Today by default and includes This Year', () => {
+    assert.equal(DEFAULT_DISPLAY_SETTINGS.visiblePeriods.session, true);
+    assert.equal(DEFAULT_DISPLAY_SETTINGS.visiblePeriods.today, true);
+    assert.equal(DEFAULT_DISPLAY_SETTINGS.visiblePeriods.week, false);
+    assert.equal(DEFAULT_DISPLAY_SETTINGS.visiblePeriods.month, false);
+    assert.equal(DEFAULT_DISPLAY_SETTINGS.visiblePeriods.year, false);
+    assert.equal(DEFAULT_DISPLAY_SETTINGS.visiblePeriods.alltime, false);
+    assert.ok(PERIOD_DEFS.some(p => p.key === 'year' && p.label === 'This Year'));
+});
+
+test('pickAposematicResetColor contrasts with active SillyTavern Main Text color', () => {
+    // Chartreuse, green, cyan, blue, and neutral white text -> aposematic orange-red #ff4d2e
+    assert.equal(pickAposematicResetColor('#7fff00'), '#ff4d2e');
+    assert.equal(pickAposematicResetColor('rgb(132, 204, 22)'), '#ff4d2e');
+    assert.equal(pickAposematicResetColor('#00e5ff'), '#ff4d2e');
+    assert.equal(pickAposematicResetColor('#ffffff'), '#ff4d2e');
+
+    // Red / orange main text shifts away from orange-red to maximum-contrast complementary aposematic tone
+    const onRed = pickAposematicResetColor('#ff3b30');
+    assert.notEqual(onRed, '#ff4d2e');
+    assert.equal(onRed, '#00f5d4');
+});
+
+test('createResetAllCountdown enforces a 3-second countdown lockout before Reset All executes', () => {
+    let tickCb = null;
+    let cleared = 0;
+    let confirmedCount = 0;
+    const states = [];
+
+    const machine = createResetAllCountdown({
+        durationSec: 3,
+        setIntervalFn: (fn) => {
+            tickCb = fn;
+            return 42;
+        },
+        clearIntervalFn: () => {
+            cleared++;
+        },
+        onStateChange: (st) => states.push(st),
+        onConfirm: () => {
+            confirmedCount++;
+        },
+    });
+
+    // Click Reset All -> 3s remaining, locked
+    machine.start();
+    assert.deepEqual(machine.getState(), { active: true, remaining: 3, ready: false });
+    assert.equal(machine.confirm(), false);
+    assert.equal(confirmedCount, 0);
+
+    // Tick 1 -> 2s remaining, still locked
+    tickCb();
+    assert.deepEqual(machine.getState(), { active: true, remaining: 2, ready: false });
+    assert.equal(machine.confirm(), false);
+
+    // Tick 2 -> 1s remaining, still locked
+    tickCb();
+    assert.deepEqual(machine.getState(), { active: true, remaining: 1, ready: false });
+    assert.equal(machine.confirm(), false);
+
+    // Tick 3 -> 0s remaining, unlocked and ready
+    tickCb();
+    assert.deepEqual(machine.getState(), { active: true, remaining: 0, ready: true });
+    assert.equal(machine.confirm(), true);
+    assert.equal(confirmedCount, 1);
+    assert.ok(cleared >= 1);
+    assert.equal(states[states.length - 1].active, false);
+
+    // Cancel aborts cleanly before expiry
+    machine.start();
+    assert.equal(machine.getState().active, true);
+    machine.cancel();
+    assert.equal(machine.getState().active, false);
+    assert.equal(machine.confirm(), false);
+    assert.equal(confirmedCount, 1);
+});
+
+test('computeChartSeriesForData splits DeepSeek Peak usage into Normal + Peak segments in tokens and cost', () => {
+    const dsBucket = createEmptyBucket();
+    // Normal: 1M uncached in + 1M out => 2M tokens, cost $0.75 ($0.15 + $0.60)
+    addBucketUsage(dsBucket, { input: 1_000_000, cachedInput: 0, output: 1_000_000, isPeak: false });
+    // Peak (2x): 500K uncached in + 500K out => 1M tokens, cost $0.75 (2 * ($0.075 + $0.30))
+    addBucketUsage(dsBucket, { input: 500_000, cachedInput: 0, output: 500_000, isPeak: true });
+
+    const now = new Date(2026, 11, 2, 12, 0, 0);
+    const getDayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+    const res = computeChartSeriesForData({
+        byDay: {
+            [getDayKey(now)]: {
+                input: 1_500_000,
+                output: 1_500_000,
+                total: 3_000_000,
+                messageCount: 2,
+                models: { 'deepseek::deepseek-flash': dsBucket },
+            },
+        },
+        rangeDays: 7,
+        settings: {},
+        getDayKey,
+        getModelColor: () => '#3b82f6',
+        hiddenModels: new Set(),
+        now,
+    });
+
+    assert.equal(res.hasPeakSegments, true);
+    const todayPt = res.points[res.points.length - 1];
+    assert.equal(todayPt.segments.length, 2);
+
+    const normalSeg = todayPt.segments.find(s => !s.isPeakSegment);
+    const peakSeg = todayPt.segments.find(s => s.isPeakSegment);
+    assert.ok(normalSeg);
+    assert.ok(peakSeg);
+    assert.equal(normalSeg.tokens, 2_000_000);
+    assert.equal(peakSeg.tokens, 1_000_000);
+    assert.ok(Math.abs(normalSeg.cost - 0.75) < 1e-9);
+    assert.ok(Math.abs(peakSeg.cost - 0.75) < 1e-9);
+});

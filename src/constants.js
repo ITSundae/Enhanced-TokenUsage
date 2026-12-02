@@ -20,6 +20,39 @@ export const DEFAULT_FLOATING_PANEL = {
     width: 640,
 };
 
+export const PERIOD_DEFS = [
+    { key: 'session', statsKey: 'session', finKey: 'session', label: 'Session' },
+    { key: 'today', statsKey: 'today', finKey: 'today', label: 'Today' },
+    { key: 'week', statsKey: 'thisWeek', finKey: 'thisWeek', label: 'This Week' },
+    { key: 'month', statsKey: 'thisMonth', finKey: 'thisMonth', label: 'This Month' },
+    { key: 'year', statsKey: 'thisYear', finKey: 'thisYear', label: 'This Year' },
+    { key: 'alltime', statsKey: 'allTime', finKey: 'allTime', label: 'All Time' },
+];
+
+export const DEFAULT_DISPLAY_SETTINGS = {
+    visiblePeriods: {
+        session: true,
+        today: true,
+        week: false,
+        month: false,
+        year: false,
+        alltime: false,
+    },
+    providerGrouping: {},
+};
+
+export const DEFAULT_PROVIDER_SETTINGS = {
+    deepseek: {
+        disablePeakPricing: false,
+        promoEndBy: '',
+    },
+    chutes: {
+        legacySubscriber: false,
+        windowSpendCapUsd: null,
+        dailyRequestCap: null,
+    },
+};
+
 /**
  * Mapping of SillyTavern chat_completion_source / main_api slugs to display
  * labels, models.dev provider IDs, and subtle badge colors.

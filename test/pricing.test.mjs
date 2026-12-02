@@ -4,6 +4,7 @@ import {
     computeQuickPeriodSummary,
     evaluateBucketFinancials,
     migrateLegacyPriceAndColorMaps,
+    parseChutesCatalog,
     refreshAllPricing,
     resolveCompositePrice,
     roundPrice6,
@@ -231,4 +232,97 @@ test('computeQuickPeriodSummary evaluates session, 1d, 7d, 30d, and 365d rolling
 
     const d365 = computeQuickPeriodSummary(runtime, {}, '365d', now);
     assert.ok(Math.abs(d365.cost - 1.50) < 1e-9);
+});
+
+test('Chutes curated PAYG models resolve accurately and parseChutesCatalog keeps USD/1M scale', async () => {
+    const curatedDs = resolveCompositePrice('chutes::deepseek-ai/DeepSeek-V3.2-TEE', {});
+    assert.equal(curatedDs.resolved, true);
+    assert.equal(curatedDs.in, 1);
+    assert.equal(curatedDs.cacheRead, 0.1);
+    assert.equal(curatedDs.out, 1);
+
+    const curatedGemma = resolveCompositePrice('chutes::google/gemma-4-31B-turbo-TEE', {});
+    assert.equal(curatedGemma.resolved, true);
+    assert.equal(curatedGemma.in, 0.12);
+    assert.equal(curatedGemma.cacheRead, 0.012);
+    assert.equal(curatedGemma.out, 0.37);
+
+    // Parse live /v1/models payload (already USD per 1M tokens)
+    const parsed = parseChutesCatalog({
+        data: [
+            {
+                id: 'zai-org/GLM-5.1-TEE',
+                pricing: { prompt: 0.9, input_cache_read: 0.09, completion: 2.9 },
+            },
+        ],
+    }, '2026-12-02T00:00:00Z');
+    assert.equal(parsed['chutes::zai-org/GLM-5.1-TEE'].in, 0.9);
+    assert.equal(parsed['chutes::zai-org/GLM-5.1-TEE'].cacheRead, 0.09);
+    assert.equal(parsed['chutes::zai-org/GLM-5.1-TEE'].out, 2.9);
+
+    // refreshAllPricing syncs live Chutes endpoint
+    const settings = { modelPrices: {}, fetchedPrices: {}, holidayCache: {} };
+    const summary = await refreshAllPricing({
+        settings,
+        activeSource: 'chutes',
+        activeModelId: 'zai-org/GLM-5.1-TEE',
+        trackedCompositeKeys: ['chutes::zai-org/GLM-5.1-TEE'],
+        fetchImpl: async (url) => {
+            if (String(url).includes('llm.chutes.ai/v1/models')) {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        data: [
+                            { id: 'zai-org/GLM-5.1-TEE', pricing: { prompt: 0.88, input_cache_read: 0.088, completion: 2.8 } },
+                        ],
+                    }),
+                };
+            }
+            return { ok: false, status: 404 };
+        },
+    });
+    assert.ok(summary.sourcesSucceeded.includes('chutes'));
+    const liveChutes = resolveCompositePrice('chutes::zai-org/GLM-5.1-TEE', settings);
+    assert.equal(liveChutes.in, 0.88);
+    assert.equal(liveChutes.cacheRead, 0.088);
+    assert.equal(liveChutes.out, 2.8);
+});
+
+test('DeepSeek resolves 2x peak defaults, respects customPeak overrides, and splits normal vs peak financials', () => {
+    const defaultDs = resolveCompositePrice('deepseek::deepseek-flash', {});
+    assert.equal(defaultDs.customPeak, false);
+    assert.equal(defaultDs.peakIn, 0.30);
+    assert.equal(defaultDs.peakCacheRead, 0.006);
+    assert.equal(defaultDs.peakOut, 1.20);
+
+    const customSettings = {
+        modelPrices: {
+            'deepseek::deepseek-flash': {
+                in: 0.15,
+                cacheRead: 0.003,
+                out: 0.60,
+                manualLocked: false,
+                customPeak: true,
+                peakIn: 0.25,
+                peakCacheRead: 0.005,
+                peakOut: 1.00,
+            },
+        },
+    };
+    const customDs = resolveCompositePrice('deepseek::deepseek-flash', customSettings);
+    assert.equal(customDs.customPeak, true);
+    assert.equal(customDs.peakIn, 0.25);
+    assert.equal(customDs.peakCacheRead, 0.005);
+    assert.equal(customDs.peakOut, 1.00);
+
+    const bucket = createEmptyBucket();
+    addBucketUsage(bucket, { input: 1_000_000, cachedInput: 0, output: 1_000_000, isPeak: false });
+    addBucketUsage(bucket, { input: 1_000_000, cachedInput: 0, output: 1_000_000, isPeak: true });
+
+    const fin = evaluateBucketFinancials(bucket, 'deepseek::deepseek-flash', customSettings);
+    assert.equal(fin.normalTokens, 2_000_000);
+    assert.equal(fin.peakTokens, 2_000_000);
+    assert.ok(Math.abs(fin.normalCost - 0.75) < 1e-9);
+    assert.ok(Math.abs(fin.peakCost - 1.25) < 1e-9);
+    assert.ok(Math.abs(fin.cost - 2.0) < 1e-9);
 });

@@ -14,12 +14,14 @@ import {
 import { fetchHolidayYear } from './deepseek-peak.js';
 
 const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
+const CHUTES_MODELS_URL = 'https://llm.chutes.ai/v1/models';
 const MODELS_DEV_URL = 'https://models.dev/api.json';
 const LITELLM_PRICES_URL = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
 
 /**
  * Curated offline fallback pricing (USD per 1M tokens).
- * DeepSeek entries represent Off-Peak (1x) base rates; Peak hours automatically apply 2x.
+ * DeepSeek entries represent Off-Peak (1x) base rates; Peak hours automatically apply 2x
+ * unless overridden by a user-edited peak rate.
  */
 export const CURATED_PROVIDER_PRICES = {
     deepseek: {
@@ -33,6 +35,34 @@ export const CURATED_PROVIDER_PRICES = {
         'deepseek-chat': { in: 0.14, cacheRead: 0.014, out: 0.28, sourceTag: 'curated-deepseek' },
         'deepseek-reasoner': { in: 0.14, cacheRead: 0.014, out: 0.28, sourceTag: 'curated-deepseek' },
         'deepseek-v3.2': { in: 0.14, cacheRead: 0.014, out: 0.28, sourceTag: 'curated-deepseek' },
+    },
+    chutes: {
+        'google/gemma-4-31B-turbo-TEE': { in: 0.12, cacheRead: 0.012, out: 0.37, sourceTag: 'curated-chutes' },
+        'Qwen/Qwen3.8-27B-TEE': { in: 0.039, cacheRead: 0.0039, out: 1.25, sourceTag: 'curated-chutes' },
+        'moonshotai/Kimi-K2.6-TEE': { in: 0.39, cacheRead: 0.039, out: 1.8, sourceTag: 'curated-chutes' },
+        'zai-org/GLM-5.1-TEE': { in: 0.9, cacheRead: 0.09, out: 2.9, sourceTag: 'curated-chutes' },
+        'deepseek-ai/DeepSeek-V3.2-TEE': { in: 1, cacheRead: 0.1, out: 1, sourceTag: 'curated-chutes' },
+        'Qwen/Qwen3.6-27B-TEE': { in: 0.25, cacheRead: 0.025, out: 2, sourceTag: 'curated-chutes' },
+        'dealignai/GLM-5.3-Flash-UNCENSORED-TEE': { in: 0.12, cacheRead: 0.012, out: 0.45, sourceTag: 'curated-chutes' },
+        'deepseek-ai/DeepSeek-V4.1-Flash-1017': { in: 0.3, cacheRead: 0.03, out: 1.2, sourceTag: 'curated-chutes' },
+        'dealignai/DeepSeek-V4.1-Flash-1017-UNCENSORED-TEE': { in: 0.25, cacheRead: 0.025, out: 1.07, sourceTag: 'curated-chutes' },
+        'zai-org/GLM-5.2-TEE': { in: 1.25, cacheRead: 0.125, out: 3.95, sourceTag: 'curated-chutes' },
+        'moonshotai/Kimi-K3-TEE': { in: 1.85, cacheRead: 0.185, out: 9.5, sourceTag: 'curated-chutes' },
+        'Qwen/Qwen3.5-27B-TEE': { in: 0.2, cacheRead: 0.02, out: 1.75, sourceTag: 'curated-chutes' },
+        'deepseek-ai/DeepSeek-V4-Flash-0731-TEE': { in: 0.44, cacheRead: 0.044, out: 1.32, sourceTag: 'curated-chutes' },
+        'Qwen/Qwen3.5-397B-A17B-TEE': { in: 0.45, cacheRead: 0.045, out: 3, sourceTag: 'curated-chutes' },
+        'deepseek-ai/DeepSeek-V4.1-Flash-1017-TEE': { in: 0.25, cacheRead: 0.025, out: 1.07, sourceTag: 'curated-chutes' },
+        'zai-org/GLM-5.3': { in: 1.225, cacheRead: 0.245, out: 3.85, sourceTag: 'curated-chutes' },
+        'deepseek-ai/DeepSeek-V4-Pro-0813': { in: 0.85, cacheRead: 0.15, out: 2.65, sourceTag: 'curated-chutes' },
+        'OpenUncensored/Inkling-2-Mini-Uncensored-TEE': { in: 0.1, cacheRead: 0.01, out: 0.4, sourceTag: 'curated-chutes' },
+        'orcarouter/Qwen3.8-27B-Uncensored-TEE': { in: 0.039, cacheRead: 0.0039, out: 1.25, sourceTag: 'curated-chutes' },
+        'Qwen/Qwen4-Max': { in: 1.5, cacheRead: 0.075, out: 4.5, sourceTag: 'curated-chutes' },
+        'zai-org/GLM-5.2-Fast': { in: 2.45, cacheRead: 0.49, out: 7.7, sourceTag: 'curated-chutes' },
+        'moonshotai/Kimi-K2.7-Code': { in: 0.832, cacheRead: 0.167, out: 3.5, sourceTag: 'curated-chutes' },
+        'Qwen/Qwen3.8-Max-0902': { in: 2, cacheRead: 0.25, out: 6, sourceTag: 'curated-chutes' },
+        'Qwen/Qwen3.8-2.4T-A95B': { in: 2, cacheRead: 0.25, out: 6, sourceTag: 'curated-chutes' },
+        'coder3101/gemma-4-31B-it-heretic-TEE': { in: 0.12, cacheRead: 0.012, out: 0.37, sourceTag: 'curated-chutes' },
+        'Amazon-FMR/Ergo-TEE': { in: 0.95, cacheRead: 0.095, out: 2.95, sourceTag: 'curated-chutes' },
     },
 };
 
@@ -80,6 +110,18 @@ export function sanitizePriceEntry(entry, fallbackSourceTag = null) {
         result.flexCacheRead = Number.isFinite(flexCache) && flexCache >= 0
             ? roundPrice6(flexCache)
             : result.flexIn;
+    }
+
+    const peakIn = Number.parseFloat(entry.peakIn);
+    const peakOut = Number.parseFloat(entry.peakOut);
+    if (entry.customPeak && Number.isFinite(peakIn) && peakIn >= 0 && Number.isFinite(peakOut) && peakOut >= 0) {
+        result.customPeak = true;
+        result.peakIn = roundPrice6(peakIn);
+        result.peakOut = roundPrice6(peakOut);
+        const peakCache = Number.parseFloat(entry.peakCacheRead);
+        result.peakCacheRead = Number.isFinite(peakCache) && peakCache >= 0
+            ? roundPrice6(peakCache)
+            : result.peakIn;
     }
 
     return result;
@@ -335,7 +377,7 @@ function extractScopedSubMap(compositeMap, targetSource) {
  * @param {object} settings
  * @returns {{ resolved: boolean, in: number|null, cacheRead: number|null, cacheWrite: number|null, out: number|null, flexIn?: number, flexCacheRead?: number, flexOut?: number, manualLocked: boolean, sourceTag: string|null, matchedModelId: string|null }}
  */
-export function resolveCompositePrice(compositeKey, settings = {}) {
+function resolveBaseCompositePrice(compositeKey, settings = {}) {
     const { source, modelId } = parseModelKey(compositeKey);
     const manualPrices = settings.modelPrices || {};
     const fetchedPrices = settings.fetchedPrices || {};
@@ -400,6 +442,43 @@ export function resolveCompositePrice(compositeKey, settings = {}) {
 }
 
 /**
+ * Resolve pricing for a composite "source::modelId" key, including DeepSeek
+ * Peak rates (`peakIn`, `peakCacheRead`, `peakOut`, `customPeak`).
+ * @param {string} compositeKey
+ * @param {object} settings
+ */
+export function resolveCompositePrice(compositeKey, settings = {}) {
+    const base = resolveBaseCompositePrice(compositeKey, settings);
+    const { source } = parseModelKey(compositeKey);
+    if (!base.resolved || source !== 'deepseek') {
+        return base;
+    }
+
+    const exactManual = settings.modelPrices?.[compositeKey];
+    const pIn = Number.parseFloat(exactManual?.peakIn);
+    const pOut = Number.parseFloat(exactManual?.peakOut);
+    if (exactManual?.customPeak && Number.isFinite(pIn) && pIn >= 0 && Number.isFinite(pOut) && pOut >= 0) {
+        const pCache = Number.parseFloat(exactManual?.peakCacheRead);
+        return {
+            ...base,
+            customPeak: true,
+            peakIn: roundPrice6(pIn),
+            peakCacheRead: Number.isFinite(pCache) && pCache >= 0 ? roundPrice6(pCache) : roundPrice6(pIn),
+            peakOut: roundPrice6(pOut),
+        };
+    }
+
+    const baseCache = base.cacheRead ?? base.in;
+    return {
+        ...base,
+        customPeak: false,
+        peakIn: roundPrice6(base.in * 2),
+        peakCacheRead: roundPrice6(baseCache * 2),
+        peakOut: roundPrice6(base.out * 2),
+    };
+}
+
+/**
  * Evaluate exact cost, API cost vs. estimated cost, and prompt-cache USD savings
  * for any bucket (day/model/aggregate).
  * @param {object} bucket
@@ -409,23 +488,52 @@ export function resolveCompositePrice(compositeKey, settings = {}) {
  */
 export function evaluateBucketFinancials(bucket, compositeKey, settings = {}) {
     if (!bucket || typeof bucket !== 'object') {
-        return { cost: 0, apiCost: 0, estimatedCost: 0, cacheSavings: 0, priceInfo: null };
+        return {
+            cost: 0,
+            apiCost: 0,
+            estimatedCost: 0,
+            normalCost: 0,
+            peakCost: 0,
+            normalTokens: 0,
+            peakTokens: 0,
+            cacheSavings: 0,
+            priceInfo: null,
+        };
     }
 
     const apiCost = Number.isFinite(bucket.cost) && bucket.cost >= 0 ? bucket.cost : 0;
     const priceInfo = compositeKey ? resolveCompositePrice(compositeKey, settings) : null;
     const hasPrice = Boolean(priceInfo && priceInfo.resolved && priceInfo.in !== null && priceInfo.out !== null);
 
-    if (!hasPrice) {
-        return { cost: apiCost, apiCost, estimatedCost: 0, cacheSavings: 0, priceInfo };
-    }
-
-    const { source } = parseModelKey(compositeKey);
     const totalInput = bucket.input || 0;
     const totalCached = Math.min(totalInput, bucket.cachedInput || 0);
     const totalCacheWrite = Math.min(Math.max(0, totalInput - totalCached), bucket.cacheWriteInput || 0);
     const totalOutput = bucket.output || 0;
+    const totalTokens = totalInput + totalOutput;
 
+    const peakInputTok = Math.min(totalInput, bucket.peakInput || 0);
+    const peakOutputTok = Math.min(totalOutput, bucket.peakOutput || 0);
+    const peakTokens = peakInputTok + peakOutputTok;
+    const normalTokens = Math.max(0, totalTokens - peakTokens);
+
+    if (!hasPrice) {
+        const apiPeak = peakTokens > 0 && totalTokens > 0 && apiCost > 0
+            ? apiCost * (peakTokens / totalTokens)
+            : 0;
+        return {
+            cost: apiCost,
+            apiCost,
+            estimatedCost: 0,
+            normalCost: Math.max(0, apiCost - apiPeak),
+            peakCost: apiPeak,
+            normalTokens,
+            peakTokens,
+            cacheSavings: 0,
+            priceInfo,
+        };
+    }
+
+    const { source } = parseModelKey(compositeKey);
     const residualInput = Math.max(0, totalInput - (bucket.costedInput || 0));
     const residualCached = Math.min(residualInput, Math.max(0, totalCached - (bucket.costedCachedInput || 0)));
     const residualCacheWrite = Math.min(Math.max(0, residualInput - residualCached), totalCacheWrite);
@@ -438,10 +546,16 @@ export function evaluateBucketFinancials(bucket, compositeKey, settings = {}) {
     const baseOut = priceInfo.out;
 
     let estimatedCost = 0;
+    let estNormalCost = 0;
+    let estPeakCost = 0;
     let cacheSavings = 0;
 
     if (source === 'deepseek') {
-        // Peak turns are billed at 2x Off-Peak base rates.
+        // Peak turns use resolved peak rates (2x normal by default, or user customPeak override).
+        const pIn = Number.isFinite(priceInfo.peakIn) ? priceInfo.peakIn : baseIn * 2;
+        const pCache = Number.isFinite(priceInfo.peakCacheRead) ? priceInfo.peakCacheRead : baseCache * 2;
+        const pOut = Number.isFinite(priceInfo.peakOut) ? priceInfo.peakOut : baseOut * 2;
+
         const peakCachedRes = Math.min(residualCached, bucket.peakCachedInput || 0);
         const peakUncachedRes = Math.min(residualUncached, Math.max(0, (bucket.peakInput || 0) - peakCachedRes));
         const peakOutRes = Math.min(residualOutput, bucket.peakOutput || 0);
@@ -450,14 +564,15 @@ export function evaluateBucketFinancials(bucket, compositeKey, settings = {}) {
         const offUncachedRes = Math.max(0, residualUncached - peakUncachedRes);
         const offOutRes = Math.max(0, residualOutput - peakOutRes);
 
-        const offDollars = (offUncachedRes * baseIn + offCachedRes * baseCache + offOutRes * baseOut) / 1_000_000;
-        const peakDollars = (2 * (peakUncachedRes * baseIn + peakCachedRes * baseCache + peakOutRes * baseOut)) / 1_000_000;
-        estimatedCost = offDollars + peakDollars;
+        estNormalCost = (offUncachedRes * baseIn + offCachedRes * baseCache + offOutRes * baseOut) / 1_000_000;
+        estPeakCost = (peakUncachedRes * pIn + peakCachedRes * pCache + peakOutRes * pOut) / 1_000_000;
+        estimatedCost = estNormalCost + estPeakCost;
 
         const totalPeakCached = Math.min(totalCached, bucket.peakCachedInput || 0);
         const totalOffCached = Math.max(0, totalCached - totalPeakCached);
-        const diff = Math.max(0, baseIn - baseCache);
-        cacheSavings = ((totalOffCached * diff) + (2 * totalPeakCached * diff)) / 1_000_000;
+        const offDiff = Math.max(0, baseIn - baseCache);
+        const peakDiff = Math.max(0, pIn - pCache);
+        cacheSavings = ((totalOffCached * offDiff) + (totalPeakCached * peakDiff)) / 1_000_000;
     } else if (source === 'openrouter' && Number.isFinite(priceInfo.flexIn) && Number.isFinite(priceInfo.flexOut)) {
         const flexCachedRes = Math.min(residualCached, bucket.flexCachedInput || 0);
         const flexUncachedRes = Math.min(residualUncached, Math.max(0, (bucket.flexInput || 0) - flexCachedRes));
@@ -471,6 +586,7 @@ export function evaluateBucketFinancials(bucket, compositeKey, settings = {}) {
         const stdDollars = (stdUncachedRes * baseIn + stdCachedRes * baseCache + residualCacheWrite * baseWrite + stdOutRes * baseOut) / 1_000_000;
         const flexDollars = (flexUncachedRes * priceInfo.flexIn + flexCachedRes * flexCacheRate + flexOutRes * priceInfo.flexOut) / 1_000_000;
         estimatedCost = stdDollars + flexDollars;
+        estNormalCost = estimatedCost;
 
         cacheSavings = (totalCached * Math.max(0, baseIn - baseCache)) / 1_000_000;
     } else {
@@ -480,13 +596,23 @@ export function evaluateBucketFinancials(bucket, compositeKey, settings = {}) {
             residualCacheWrite * baseWrite +
             residualOutput * baseOut
         ) / 1_000_000;
+        estNormalCost = estimatedCost;
         cacheSavings = (totalCached * Math.max(0, baseIn - baseCache)) / 1_000_000;
     }
+
+    const apiPeakShare = source === 'deepseek' && peakTokens > 0 && totalTokens > 0 && apiCost > 0
+        ? apiCost * (peakTokens / totalTokens)
+        : 0;
+    const apiNormalShare = Math.max(0, apiCost - apiPeakShare);
 
     return {
         cost: apiCost + estimatedCost,
         apiCost,
         estimatedCost,
+        normalCost: apiNormalShare + estNormalCost,
+        peakCost: apiPeakShare + estPeakCost,
+        normalTokens,
+        peakTokens,
         cacheSavings: Math.max(0, cacheSavings),
         priceInfo,
     };
@@ -640,6 +766,44 @@ function parseOpenRouterCatalog(payload, nowIso) {
     return { entries: out, slugMap };
 }
 
+/**
+ * Parse Chutes /v1/models catalog. Values in pricing.prompt / completion /
+ * input_cache_read are already expressed in USD per 1M tokens.
+ * @param {any} payload
+ * @param {string} nowIso
+ */
+export function parseChutesCatalog(payload, nowIso) {
+    const out = {};
+    const models = Array.isArray(payload?.data)
+        ? payload.data
+        : (Array.isArray(payload) ? payload : []);
+
+    for (const item of models) {
+        const id = item?.id;
+        if (!id || typeof id !== 'string') continue;
+
+        const promptUsd = Number.parseFloat(item?.pricing?.prompt ?? item?.price?.input?.usd);
+        const compUsd = Number.parseFloat(item?.pricing?.completion ?? item?.price?.output?.usd);
+        if (!Number.isFinite(promptUsd) || !Number.isFinite(compUsd) || promptUsd < 0 || compUsd < 0) continue;
+
+        const cacheReadUsd = Number.parseFloat(
+            item?.pricing?.input_cache_read ?? item?.price?.input_cache_read?.usd,
+        );
+
+        const entry = sanitizePriceEntry({
+            in: promptUsd,
+            cacheRead: Number.isFinite(cacheReadUsd) && cacheReadUsd >= 0 ? cacheReadUsd : promptUsd,
+            out: compUsd,
+            sourceTag: 'chutes-live',
+            updatedAt: nowIso,
+        });
+        if (entry) {
+            out[makeModelKey('chutes', id)] = entry;
+        }
+    }
+    return out;
+}
+
 async function fetchOpenRouterFlexEndpoints(openRouterModelIds, slugMap, fetchImpl) {
     const flexMap = {};
     const uniqueIds = [...new Set(openRouterModelIds.map(stripRoutingVariant).filter(Boolean))];
@@ -721,11 +885,12 @@ export async function refreshAllPricing({
     const mergedCatalog = {};
     let openRouterSlugMap = new Map();
 
-    // 1. Fetch models.dev (or LiteLLM fallback) + OpenRouter models + Chinese holiday calendar in parallel
+    // 1. Fetch models.dev (or LiteLLM fallback) + OpenRouter + Chutes + Chinese holiday calendar in parallel
     const currentYear = new Date().getUTCFullYear();
-    const [modelsDevRes, openRouterRes, holidayCurr, holidayNext] = await Promise.all([
+    const [modelsDevRes, openRouterRes, chutesRes, holidayCurr, holidayNext] = await Promise.all([
         fetchImpl(MODELS_DEV_URL, { headers: { accept: 'application/json' } }).catch(() => null),
         fetchImpl(OPENROUTER_MODELS_URL, { headers: { accept: 'application/json' } }).catch(() => null),
+        fetchImpl(CHUTES_MODELS_URL, { headers: { accept: 'application/json' } }).catch(() => null),
         fetchHolidayYear(currentYear, fetchImpl),
         fetchHolidayYear(currentYear + 1, fetchImpl),
     ]);
@@ -763,6 +928,19 @@ export async function refreshAllPricing({
         }
     }
 
+    if (chutesRes && chutesRes.ok) {
+        try {
+            const chutesJson = await chutesRes.json();
+            const chutesEntries = parseChutesCatalog(chutesJson, nowIso);
+            if (Object.keys(chutesEntries).length > 0) {
+                Object.assign(mergedCatalog, chutesEntries);
+                sourcesSucceeded.push('chutes');
+            }
+        } catch {
+            // Best-effort
+        }
+    }
+
     if (openRouterRes && openRouterRes.ok) {
         try {
             const orJson = await openRouterRes.json();
@@ -776,7 +954,7 @@ export async function refreshAllPricing({
     }
 
     if (sourcesSucceeded.length === 0) {
-        throw new Error('Could not reach OpenRouter, models.dev, or LiteLLM pricing endpoints.');
+        throw new Error('Could not reach OpenRouter, Chutes, models.dev, or LiteLLM pricing endpoints.');
     }
 
     // 2. Fetch OpenRouter Flex endpoint pricing for tracked + active OpenRouter models

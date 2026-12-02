@@ -20,9 +20,12 @@ import { getTokenCountAsync, getFriendlyTokenizerName } from '../../../tokenizer
 import { SlashCommand } from '../../../slash-commands/SlashCommand.js';
 import { SlashCommandParser } from '../../../slash-commands/SlashCommandParser.js';
 import {
+    DEFAULT_DISPLAY_SETTINGS,
     DEFAULT_FLOATING_PANEL,
     DEFAULT_OPTIONS,
+    DEFAULT_PROVIDER_SETTINGS,
     EXTENSION_NAME,
+    PERIOD_DEFS,
     SOURCE_METADATA,
     makeModelKey,
     normalizeSource,
@@ -30,10 +33,17 @@ import {
 } from './src/constants.js';
 import { getDeepSeekPeakStatus } from './src/deepseek-peak.js';
 import {
+    createEmptyChutesQuotaState,
+    getChutesQuotaSnapshot,
+    recordChutesQuotaEvent,
+    sanitizeChutesQuotaState,
+} from './src/chutes-quota.js';
+import {
     computeQuickPeriodSummary,
     evaluateBucketFinancials,
     migrateLegacyPriceAndColorMaps,
     refreshAllPricing,
+    resolveCompositePrice,
     sanitizePriceEntry,
 } from './src/pricing.js';
 import { awaitLatestCapture, extractUsageFromPayload, installFetchTap, resetCaptureState } from './src/capture.js';
@@ -57,7 +67,11 @@ const defaultSettings = {
     holidayCache: {},
     lastPriceRefreshAt: null,
     lastNotifiedPeakWindow: null,
+    lastNotifiedExceptionKey: null,
     options: { ...DEFAULT_OPTIONS },
+    display: structuredClone(DEFAULT_DISPLAY_SETTINGS),
+    providerSettings: structuredClone(DEFAULT_PROVIDER_SETTINGS),
+    chutesQuota: createEmptyChutesQuotaState(),
     floatingPanel: { ...DEFAULT_FLOATING_PANEL },
     chartWidths: { drawer: 0, floating: 0 },
     usage: serializeUsage(createEmptyRuntime()),
@@ -97,6 +111,43 @@ function loadSettings() {
     }
     if (!settings.chartWidths || typeof settings.chartWidths !== 'object') {
         settings.chartWidths = { drawer: 0, floating: 0 };
+    }
+    if (!settings.display || typeof settings.display !== 'object') {
+        settings.display = structuredClone(DEFAULT_DISPLAY_SETTINGS);
+    }
+    if (!settings.display.visiblePeriods || typeof settings.display.visiblePeriods !== 'object') {
+        settings.display.visiblePeriods = { ...DEFAULT_DISPLAY_SETTINGS.visiblePeriods };
+    }
+    for (const def of PERIOD_DEFS) {
+        if (settings.display.visiblePeriods[def.key] === undefined) {
+            settings.display.visiblePeriods[def.key] = Boolean(DEFAULT_DISPLAY_SETTINGS.visiblePeriods[def.key]);
+        }
+    }
+    if (!settings.display.providerGrouping || typeof settings.display.providerGrouping !== 'object') {
+        settings.display.providerGrouping = {};
+    }
+    if (!settings.providerSettings || typeof settings.providerSettings !== 'object') {
+        settings.providerSettings = structuredClone(DEFAULT_PROVIDER_SETTINGS);
+    }
+    if (!settings.providerSettings.deepseek || typeof settings.providerSettings.deepseek !== 'object') {
+        settings.providerSettings.deepseek = { ...DEFAULT_PROVIDER_SETTINGS.deepseek };
+    }
+    for (const [k, v] of Object.entries(DEFAULT_PROVIDER_SETTINGS.deepseek)) {
+        if (settings.providerSettings.deepseek[k] === undefined) {
+            settings.providerSettings.deepseek[k] = v;
+        }
+    }
+    if (!settings.providerSettings.chutes || typeof settings.providerSettings.chutes !== 'object') {
+        settings.providerSettings.chutes = { ...DEFAULT_PROVIDER_SETTINGS.chutes };
+    }
+    for (const [k, v] of Object.entries(DEFAULT_PROVIDER_SETTINGS.chutes)) {
+        if (settings.providerSettings.chutes[k] === undefined) {
+            settings.providerSettings.chutes[k] = v;
+        }
+    }
+    settings.chutesQuota = sanitizeChutesQuotaState(settings.chutesQuota);
+    if (settings.lastNotifiedExceptionKey === undefined) {
+        settings.lastNotifiedExceptionKey = null;
     }
 
     const needsMigration = !settings.usage || settings.usage.v !== 3;
@@ -143,6 +194,10 @@ function getMonthKey(date = new Date()) {
     const year = date.getFullYear();
     const month = String(date.getMonth() + 1).padStart(2, '0');
     return `${year}-${month}`;
+}
+
+function getYearKey(date = new Date()) {
+    return String(date.getFullYear());
 }
 
 function getActiveSourceInfo() {
@@ -193,24 +248,43 @@ function maybeNotifyDeepSeekPeak({ source, timestamp = new Date() } = {}) {
     const nowMs = Date.now();
     if (nowMs - lastPeakAlertMs < 2000) return;
 
-    const peak = getDeepSeekPeakStatus(timestamp, settings.holidayCache);
-    if (!peak.isPeak) return;
+    const peak = getDeepSeekPeakStatus(timestamp, settings.holidayCache, settings.providerSettings?.deepseek);
 
-    const shouldToast = mode === 'every' ||
-        (mode === 'window' && settings.lastNotifiedPeakWindow !== peak.peakWindowId);
+    if (peak.isPeak) {
+        const shouldToast = mode === 'every' ||
+            (mode === 'window' && settings.lastNotifiedPeakWindow !== peak.peakWindowId);
+        if (!shouldToast) return;
 
-    if (!shouldToast) return;
+        lastPeakAlertMs = nowMs;
+        settings.lastNotifiedPeakWindow = peak.peakWindowId;
+        saveSettings();
 
-    lastPeakAlertMs = nowMs;
-    settings.lastNotifiedPeakWindow = peak.peakWindowId;
-    saveSettings();
+        if (globalThis.toastr?.warning) {
+            globalThis.toastr.warning(
+                `DeepSeek Peak Surcharge is active (+100% / 2× rate). Normal pricing resumes in ${peak.countdown}.`,
+                'Token Usage Tracker · Peak Surcharge',
+                { timeOut: 6000, preventDuplicates: true },
+            );
+        }
+        return;
+    }
 
-    if (globalThis.toastr?.warning) {
-        globalThis.toastr.warning(
-            `DeepSeek Peak Surcharge is active (+100% / 2× rate). Normal pricing resumes in ${peak.countdown}.`,
-            'Token Usage Tracker · Peak Surcharge',
-            { timeOut: 6000, preventDuplicates: true },
-        );
+    if ((peak.reason === 'holiday' || peak.promoActive) && peak.exceptionMessage) {
+        const exceptionKey = `${peak.reason}:${peak.utcDateStr}:${peak.promoEndBy || ''}`;
+        const shouldToastException = mode === 'every' || settings.lastNotifiedExceptionKey !== exceptionKey;
+        if (!shouldToastException) return;
+
+        lastPeakAlertMs = nowMs;
+        settings.lastNotifiedExceptionKey = exceptionKey;
+        saveSettings();
+
+        if (globalThis.toastr?.info) {
+            globalThis.toastr.info(
+                peak.exceptionMessage,
+                'Token Usage Tracker · Peak Exception',
+                { timeOut: 6000, preventDuplicates: true },
+            );
+        }
     }
 }
 
@@ -285,6 +359,7 @@ function setModelColor(modelKey, color) {
 
 function setManualModelPrice(modelKey, { in: priceIn, cacheRead, out: priceOut }) {
     const settings = getSettings();
+    const existing = settings.modelPrices[modelKey];
     const entry = sanitizePriceEntry({
         in: priceIn === '' || priceIn === null || priceIn === undefined ? 0 : priceIn,
         cacheRead: cacheRead === '' || cacheRead === null || cacheRead === undefined ? priceIn || 0 : cacheRead,
@@ -292,11 +367,72 @@ function setManualModelPrice(modelKey, { in: priceIn, cacheRead, out: priceOut }
         manualLocked: true,
         sourceTag: 'manual',
         updatedAt: new Date().toISOString(),
+        ...(existing?.customPeak ? {
+            customPeak: true,
+            peakIn: existing.peakIn,
+            peakCacheRead: existing.peakCacheRead,
+            peakOut: existing.peakOut,
+        } : {}),
     }, 'manual');
     if (entry) {
         settings.modelPrices[modelKey] = entry;
         saveSettings();
     }
+}
+
+function setManualPeakPrice(modelKey, { peakIn, peakCacheRead, peakOut }) {
+    const settings = getSettings();
+    const existing = settings.modelPrices[modelKey];
+    const current = resolveCompositePrice(modelKey, settings);
+    const baseIn = existing?.in ?? current.in ?? 0;
+    const baseCache = existing?.cacheRead ?? current.cacheRead ?? baseIn;
+    const baseOut = existing?.out ?? current.out ?? 0;
+
+    const entry = sanitizePriceEntry({
+        in: baseIn,
+        cacheRead: baseCache,
+        out: baseOut,
+        manualLocked: Boolean(existing?.manualLocked),
+        sourceTag: existing?.sourceTag || 'manual',
+        updatedAt: new Date().toISOString(),
+        customPeak: true,
+        peakIn: peakIn === '' || peakIn === null || peakIn === undefined ? baseIn * 2 : peakIn,
+        peakCacheRead: peakCacheRead === '' || peakCacheRead === null || peakCacheRead === undefined
+            ? (peakIn === '' || peakIn === null || peakIn === undefined ? baseCache * 2 : peakIn)
+            : peakCacheRead,
+        peakOut: peakOut === '' || peakOut === null || peakOut === undefined ? baseOut * 2 : peakOut,
+    }, 'manual');
+
+    if (entry) {
+        settings.modelPrices[modelKey] = entry;
+        saveSettings();
+    }
+}
+
+function resetManualPeakPrice(modelKey) {
+    const settings = getSettings();
+    const existing = settings.modelPrices[modelKey];
+    if (!existing) return;
+
+    if (!existing.manualLocked) {
+        delete settings.modelPrices[modelKey];
+    } else {
+        const entry = sanitizePriceEntry({
+            in: existing.in,
+            cacheRead: existing.cacheRead,
+            cacheWrite: existing.cacheWrite,
+            out: existing.out,
+            manualLocked: true,
+            sourceTag: existing.sourceTag || 'manual',
+            updatedAt: new Date().toISOString(),
+        }, 'manual');
+        if (entry) {
+            settings.modelPrices[modelKey] = entry;
+        } else {
+            delete settings.modelPrices[modelKey];
+        }
+    }
+    saveSettings();
 }
 
 function unlockModelPrice(modelKey) {
@@ -315,7 +451,8 @@ function recordUsage(inputTokens, outputTokens, _chatId = null, modelId = null, 
     const source = normalizeSource(metadata?.source || getActiveSourceInfo().source);
     const cleanModel = modelId ? stripRoutingVariant(modelId) : null;
     const compositeKey = cleanModel ? makeModelKey(source, cleanModel) : null;
-    const isPeak = source === 'deepseek' && getDeepSeekPeakStatus(now, settings.holidayCache).isPeak;
+    const isPeak = source === 'deepseek' &&
+        getDeepSeekPeakStatus(now, settings.holidayCache, settings.providerSettings?.deepseek).isPeak;
     const isFlex = Boolean(metadata?.isFlex);
 
     const delta = {
@@ -358,8 +495,36 @@ function recordUsage(inputTokens, outputTokens, _chatId = null, modelId = null, 
         addBucketUsage(usageRuntime.byModel[compositeKey], delta);
     }
 
+    if (source === 'chutes') {
+        const turnBucket = createEmptyBucket();
+        addBucketUsage(turnBucket, delta);
+        const turnFin = evaluateBucketFinancials(turnBucket, compositeKey, settings);
+        const quotaRes = recordChutesQuotaEvent(settings.chutesQuota, {
+            costUsd: turnFin.cost,
+            now,
+            chutesSettings: settings.providerSettings?.chutes,
+        });
+        settings.chutesQuota = quotaRes.state;
+        for (const alert of quotaRes.alerts) {
+            globalThis.toastr?.warning?.(
+                alert.message,
+                'Token Usage Tracker · Chutes Quota',
+                { timeOut: 7000, preventDuplicates: true },
+            );
+        }
+    }
+
     persistUsage();
     eventSource.emit('tokenUsageUpdated', getUsageStats());
+}
+
+function mergeDayIntoPeriod(target, dayData) {
+    mergeBuckets(target, dayData);
+    if (!target.models) target.models = {};
+    for (const [mKey, mBucket] of Object.entries(dayData?.models || {})) {
+        if (!target.models[mKey]) target.models[mKey] = createEmptyBucket();
+        mergeBuckets(target.models[mKey], mBucket);
+    }
 }
 
 function getUsageStats() {
@@ -367,8 +532,10 @@ function getUsageStats() {
     const now = new Date();
     const currentWeekKey = getWeekKey(now);
     const currentMonthKey = getMonthKey(now);
-    const thisWeek = createEmptyBucket();
-    const thisMonth = createEmptyBucket();
+    const currentYearKey = getYearKey(now);
+    const thisWeek = createEmptyBucket({ models: {} });
+    const thisMonth = createEmptyBucket({ models: {} });
+    const thisYear = createEmptyBucket({ models: {} });
 
     let tokenizerInfo = { tokenizerName: 'Unknown' };
     try {
@@ -380,8 +547,9 @@ function getUsageStats() {
     for (const [dayKey, data] of Object.entries(usage.byDay)) {
         const [year, month, day] = dayKey.split('-').map(Number);
         const date = new Date(year, month - 1, day);
-        if (getWeekKey(date) === currentWeekKey) mergeBuckets(thisWeek, data);
-        if (getMonthKey(date) === currentMonthKey) mergeBuckets(thisMonth, data);
+        if (getWeekKey(date) === currentWeekKey) mergeDayIntoPeriod(thisWeek, data);
+        if (getMonthKey(date) === currentMonthKey) mergeDayIntoPeriod(thisMonth, data);
+        if (getYearKey(date) === currentYearKey) mergeDayIntoPeriod(thisYear, data);
     }
 
     const totalIn = usage.allTime.input || 0;
@@ -389,10 +557,11 @@ function getUsageStats() {
 
     return {
         session: { ...usage.session },
-        allTime: { ...usage.allTime },
+        allTime: { ...usage.allTime, models: { ...(usage.byModel || {}) } },
         today: usage.byDay[getDayKey(now)] || createEmptyBucket({ models: {} }),
         thisWeek,
         thisMonth,
+        thisYear,
         cachedInput: cachedIn,
         uncachedInput: Math.max(0, totalIn - cachedIn),
         cacheHitRate: totalIn > 0 ? cachedIn / totalIn : 0,
@@ -409,9 +578,12 @@ function getPeriodFinancials() {
     const todayKey = getDayKey(now);
     const currentWeekKey = getWeekKey(now);
     const currentMonthKey = getMonthKey(now);
+    const currentYearKey = getYearKey(now);
 
     const sumDayModels = (dayData) => {
         let cost = 0;
+        let normalCost = 0;
+        let peakCost = 0;
         let cacheSavings = 0;
         const models = dayData?.models || {};
         const entries = Object.entries(models);
@@ -419,18 +591,22 @@ function getPeriodFinancials() {
             for (const [modelKey, bucket] of entries) {
                 const fin = evaluateBucketFinancials(bucket, modelKey, settings);
                 cost += fin.cost;
+                normalCost += fin.normalCost;
+                peakCost += fin.peakCost;
                 cacheSavings += fin.cacheSavings;
             }
         } else if (Number.isFinite(dayData?.cost)) {
             cost += dayData.cost;
+            normalCost += dayData.cost;
         }
-        return { cost, cacheSavings };
+        return { cost, normalCost, peakCost, cacheSavings };
     };
 
     const session = sumDayModels(usageRuntime.session);
     const today = sumDayModels(usageRuntime.byDay[todayKey]);
-    const thisWeek = { cost: 0, cacheSavings: 0 };
-    const thisMonth = { cost: 0, cacheSavings: 0 };
+    const thisWeek = { cost: 0, normalCost: 0, peakCost: 0, cacheSavings: 0 };
+    const thisMonth = { cost: 0, normalCost: 0, peakCost: 0, cacheSavings: 0 };
+    const thisYear = { cost: 0, normalCost: 0, peakCost: 0, cacheSavings: 0 };
 
     for (const [dayKey, dayData] of Object.entries(usageRuntime.byDay)) {
         const [year, month, day] = dayKey.split('-').map(Number);
@@ -438,22 +614,34 @@ function getPeriodFinancials() {
         const dayFin = sumDayModels(dayData);
         if (getWeekKey(date) === currentWeekKey) {
             thisWeek.cost += dayFin.cost;
+            thisWeek.normalCost += dayFin.normalCost;
+            thisWeek.peakCost += dayFin.peakCost;
             thisWeek.cacheSavings += dayFin.cacheSavings;
         }
         if (getMonthKey(date) === currentMonthKey) {
             thisMonth.cost += dayFin.cost;
+            thisMonth.normalCost += dayFin.normalCost;
+            thisMonth.peakCost += dayFin.peakCost;
             thisMonth.cacheSavings += dayFin.cacheSavings;
+        }
+        if (getYearKey(date) === currentYearKey) {
+            thisYear.cost += dayFin.cost;
+            thisYear.normalCost += dayFin.normalCost;
+            thisYear.peakCost += dayFin.peakCost;
+            thisYear.cacheSavings += dayFin.cacheSavings;
         }
     }
 
-    const allTime = { cost: 0, cacheSavings: 0 };
+    const allTime = { cost: 0, normalCost: 0, peakCost: 0, cacheSavings: 0 };
     for (const [modelKey, bucket] of Object.entries(usageRuntime.byModel)) {
         const fin = evaluateBucketFinancials(bucket, modelKey, settings);
         allTime.cost += fin.cost;
+        allTime.normalCost += fin.normalCost;
+        allTime.peakCost += fin.peakCost;
         allTime.cacheSavings += fin.cacheSavings;
     }
 
-    return { session, today, thisWeek, thisMonth, allTime };
+    return { session, today, thisWeek, thisMonth, thisYear, allTime };
 }
 
 function getUsageForRange(startDate, endDate) {
@@ -473,8 +661,10 @@ function resetSession() {
 }
 
 function resetAllUsage() {
+    const settings = getSettings();
     usageRuntime = createEmptyRuntime();
     usageRuntime.session.startTime = new Date().toISOString();
+    settings.chutesQuota = createEmptyChutesQuotaState();
     persistUsage();
     eventSource.emit('tokenUsageUpdated', getUsageStats());
 }
@@ -906,6 +1096,7 @@ function registerSlashCommands() {
                 `Today: ${stats.today.total} tokens · $${financials.today.cost.toFixed(4)}`,
                 `This Week: ${stats.thisWeek.total} tokens · $${financials.thisWeek.cost.toFixed(4)}`,
                 `This Month: ${stats.thisMonth.total} tokens · $${financials.thisMonth.cost.toFixed(4)}`,
+                `This Year: ${stats.thisYear.total} tokens · $${financials.thisYear.cost.toFixed(4)}`,
                 `All Time: ${stats.allTime.total} tokens (${hitPct}% cached) · $${financials.allTime.cost.toFixed(4)} (saved $${financials.allTime.cacheSavings.toFixed(4)})`,
             ].join('\n');
         },
@@ -971,12 +1162,31 @@ jQuery(async () => {
         getModelColor,
         setModelColor,
         setManualModelPrice,
+        setManualPeakPrice,
+        resetManualPeakPrice,
         unlockModelPrice,
         setOption: (key, value) => {
             const settings = getSettings();
             settings.options[key] = value;
             saveSettings();
         },
+        setDisplayPeriodVisible: (periodKey, visible) => {
+            const settings = getSettings();
+            settings.display.visiblePeriods[periodKey] = Boolean(visible);
+            saveSettings();
+        },
+        setProviderGrouping: (source, mode) => {
+            const settings = getSettings();
+            settings.display.providerGrouping[source] = mode === 'provider' ? 'provider' : 'model';
+            saveSettings();
+        },
+        updateProviderSettings: (provider, patch) => {
+            const settings = getSettings();
+            if (!settings.providerSettings[provider]) settings.providerSettings[provider] = {};
+            Object.assign(settings.providerSettings[provider], patch);
+            saveSettings();
+        },
+        getChutesQuotaSnapshot: () => getChutesQuotaSnapshot(getSettings().chutesQuota, new Date()),
         updateFloatingPanelState: (patch) => {
             const settings = getSettings();
             Object.assign(settings.floatingPanel, patch);

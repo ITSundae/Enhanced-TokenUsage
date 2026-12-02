@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getDeepSeekPeakStatus, fetchHolidayYear, shouldDisplayDeepSeekBanner } from '../src/deepseek-peak.js';
+import {
+    getChineseHolidayInfo,
+    getDeepSeekPeakStatus,
+    fetchHolidayYear,
+    isDeepSeekPromoOverrideActive,
+    shouldDisplayDeepSeekBanner,
+} from '../src/deepseek-peak.js';
 
 test('weekday peak windows (01:00-04:00 and 06:00-10:00 UTC) return isPeak=true and multiplier=2', () => {
     // Tuesday 2026-12-01 (not a Chinese holiday)
@@ -106,4 +112,64 @@ test('shouldDisplayDeepSeekBanner shows when DeepSeek is active or direct DeepSe
         ),
         false,
     );
+});
+
+test('all 7 Chinese statutory holidays return emoji-free appropriate greetings and suspend peak pricing', () => {
+    const emojiRegex = /[\p{Extended_Pictographic}\uFE0F]/u;
+    const sampleDates = [
+        '2026-01-01', // New Year's Day
+        '2026-02-17', // Lunar New Year / Spring Festival
+        '2026-04-06', // Qingming Festival (weekday)
+        '2026-05-01', // Labor Day
+        '2026-06-19', // Dragon Boat Festival
+        '2026-09-25', // Mid-Autumn Festival
+        '2026-10-01', // National Day
+    ];
+
+    for (const dateStr of sampleDates) {
+        const status = getDeepSeekPeakStatus(new Date(`${dateStr}T02:30:00Z`));
+        assert.equal(status.isPeak, false);
+        assert.equal(status.reason, 'holiday');
+        assert.ok(status.holidayName);
+        assert.ok(status.holidayGreeting && status.holidayGreeting.length > 5);
+        assert.equal(emojiRegex.test(status.holidayGreeting), false, `Greeting should be emoji-free for ${dateStr}`);
+        assert.equal(emojiRegex.test(status.holidayName), false, `Holiday name should be emoji-free for ${dateStr}`);
+    }
+
+    const qingming = getChineseHolidayInfo('2026-04-06');
+    assert.equal(qingming.id, 'qingming');
+    assert.equal(/\bhappy\b/i.test(qingming.greeting), false, 'Qingming message should remain respectful');
+});
+
+test('manual DeepSeek promo override disables peak pricing and expires after promoEndBy date', () => {
+    const peakTuesday = new Date('2026-12-01T02:30:00Z');
+    assert.equal(getDeepSeekPeakStatus(peakTuesday).isPeak, true);
+
+    // Manual toggle off without end date
+    const disabledIndefinite = getDeepSeekPeakStatus(peakTuesday, {}, {
+        disablePeakPricing: true,
+        promoEndBy: '',
+    });
+    assert.equal(disabledIndefinite.isPeak, false);
+    assert.equal(disabledIndefinite.promoActive, true);
+    assert.equal(disabledIndefinite.reason, 'promo-disabled');
+    assert.match(disabledIndefinite.exceptionMessage, /manually disabled/i);
+
+    // Active before/on end date
+    const disabledUntilLater = getDeepSeekPeakStatus(peakTuesday, {}, {
+        disablePeakPricing: true,
+        promoEndBy: '2026-12-15',
+    });
+    assert.equal(disabledUntilLater.isPeak, false);
+    assert.equal(disabledUntilLater.promoActive, true);
+    assert.equal(disabledUntilLater.promoEndBy, '2026-12-15');
+
+    // Expired when current date is strictly past promoEndBy across all timezones
+    const expired = getDeepSeekPeakStatus(peakTuesday, {}, {
+        disablePeakPricing: true,
+        promoEndBy: '2026-11-29',
+    });
+    assert.equal(expired.promoActive, false);
+    assert.equal(expired.isPeak, true);
+    assert.equal(isDeepSeekPromoOverrideActive(peakTuesday, { disablePeakPricing: true, promoEndBy: '2026-11-29' }).expired, true);
 });

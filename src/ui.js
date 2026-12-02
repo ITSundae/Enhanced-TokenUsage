@@ -1,12 +1,18 @@
 /**
- * Mirrored Dashboard UI, SVG Stacked Chart, Options, Config,
- * Chat Bar Wand Menu Item, and Draggable Floating Panel.
+ * Mirrored Dashboard UI, SVG Stacked Chart (with DeepSeek Peak Hatching),
+ * Configurable Period & Breakdown Tables, Extension Configuration,
+ * Collapsible Data Management, Chat Bar Wand Menu Item, and Floating Panel.
  *
  * Uses data-tut="..." scoped queries rather than duplicate global IDs so
  * the Settings Drawer and Floating Panel stay synchronized in real time.
  */
 
-import { parseModelKey } from './constants.js';
+import {
+    DEFAULT_DISPLAY_SETTINGS,
+    PERIOD_DEFS,
+    SOURCE_METADATA,
+    parseModelKey,
+} from './constants.js';
 import { getDeepSeekPeakStatus, shouldDisplayDeepSeekBanner } from './deepseek-peak.js';
 import { evaluateBucketFinancials, resolveCompositePrice } from './pricing.js';
 
@@ -91,6 +97,288 @@ function computeNiceScale(maxValue, isCurrency) {
     return { step, niceMax };
 }
 
+// --- Pure Color & Reset Countdown Helpers (exported for unit tests) ---
+
+/**
+ * Parse CSS hex (#rgb, #rrggbb, #rrggbbaa) or rgb()/rgba() string into { r, g, b }.
+ * @param {string} colorStr
+ * @returns {{ r: number, g: number, b: number }|null}
+ */
+export function parseCssColorToRgb(colorStr) {
+    if (!colorStr || typeof colorStr !== 'string') return null;
+    const s = colorStr.trim().toLowerCase();
+    if (!s) return null;
+
+    if (s.startsWith('#')) {
+        const hex = s.slice(1);
+        if (hex.length === 3 || hex.length === 4) {
+            const r = parseInt(hex[0] + hex[0], 16);
+            const g = parseInt(hex[1] + hex[1], 16);
+            const b = parseInt(hex[2] + hex[2], 16);
+            if ([r, g, b].every(Number.isFinite)) return { r, g, b };
+            return null;
+        }
+        if (hex.length === 6 || hex.length === 8) {
+            const r = parseInt(hex.slice(0, 2), 16);
+            const g = parseInt(hex.slice(2, 4), 16);
+            const b = parseInt(hex.slice(4, 6), 16);
+            if ([r, g, b].every(Number.isFinite)) return { r, g, b };
+            return null;
+        }
+        return null;
+    }
+
+    const rgbMatch = s.match(/^rgba?\(\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)/);
+    if (rgbMatch) {
+        const r = Math.min(255, Math.max(0, Math.round(Number(rgbMatch[1]))));
+        const g = Math.min(255, Math.max(0, Math.round(Number(rgbMatch[2]))));
+        const b = Math.min(255, Math.max(0, Math.round(Number(rgbMatch[3]))));
+        if ([r, g, b].every(Number.isFinite)) return { r, g, b };
+    }
+
+    return null;
+}
+
+function rgbToHsl({ r, g, b }) {
+    const rn = r / 255;
+    const gn = g / 255;
+    const bn = b / 255;
+    const max = Math.max(rn, gn, bn);
+    const min = Math.min(rn, gn, bn);
+    const l = (max + min) / 2;
+    if (max === min) return { h: 0, s: 0, l };
+
+    const d = max - min;
+    const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    let h = 0;
+    if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) * 60;
+    else if (max === gn) h = ((bn - rn) / d + 2) * 60;
+    else h = ((rn - gn) / d + 4) * 60;
+
+    return { h, s, l };
+}
+
+function rgbEuclideanDistance(a, b) {
+    return Math.sqrt((a.r - b.r) ** 2 + (a.g - b.g) ** 2 + (a.b - b.b) ** 2);
+}
+
+/**
+ * Choose an aposematic contrasting danger text color for "Reset All" given the active
+ * SillyTavern Main Text color (`--SmartThemeBodyColor`).
+ * Returns `#ff4d2e` (aposematic orange-red) for chartreuse/green/blue/neutral text,
+ * shifting to `#ffd60a` / `#00f5d4` / `#ff2d95` when Main Text is already red/orange.
+ *
+ * @param {string} mainTextColorStr
+ * @returns {string}
+ */
+export function pickAposematicResetColor(mainTextColorStr) {
+    const defaultDanger = '#ff4d2e';
+    const dangerRgb = { r: 255, g: 77, b: 46 }; // hue ~9 deg
+    const rgb = parseCssColorToRgb(mainTextColorStr);
+    if (!rgb) return defaultDanger;
+
+    const hsl = rgbToHsl(rgb);
+    const hueDiff = Math.min(Math.abs(hsl.h - 9), 360 - Math.abs(hsl.h - 9));
+    const dist = rgbEuclideanDistance(rgb, dangerRgb);
+
+    if (hsl.s < 0.22 || (hueDiff >= 35 && dist >= 100)) {
+        return defaultDanger;
+    }
+
+    const candidates = ['#ffd60a', '#00f5d4', '#ff2d95'];
+    let bestHex = candidates[0];
+    let bestScore = -1;
+    for (const hex of candidates) {
+        const cRgb = parseCssColorToRgb(hex);
+        const score = rgbEuclideanDistance(rgb, cRgb);
+        if (score > bestScore) {
+            bestScore = score;
+            bestHex = hex;
+        }
+    }
+    return bestHex;
+}
+
+/**
+ * State machine for the 3-second countdown confirmation on "Reset All".
+ * Enforces that confirm() cannot succeed until `remaining === 0` (`ready === true`).
+ *
+ * @param {object} [opts]
+ */
+export function createResetAllCountdown({
+    durationSec = 3,
+    setIntervalFn = (...args) => globalThis.setInterval(...args),
+    clearIntervalFn = (...args) => globalThis.clearInterval(...args),
+    onStateChange = () => {},
+    onConfirm = () => {},
+} = {}) {
+    let state = { active: false, remaining: 0, ready: false };
+    let timerId = null;
+
+    function stopTimer() {
+        if (timerId !== null) {
+            clearIntervalFn(timerId);
+            timerId = null;
+        }
+    }
+
+    function emit() {
+        onStateChange({ ...state });
+    }
+
+    function start() {
+        stopTimer();
+        const total = Math.max(1, Math.floor(Number(durationSec) || 3));
+        state = { active: true, remaining: total, ready: false };
+        emit();
+
+        timerId = setIntervalFn(() => {
+            if (!state.active) {
+                stopTimer();
+                return;
+            }
+            const nextRem = Math.max(0, state.remaining - 1);
+            state = {
+                active: true,
+                remaining: nextRem,
+                ready: nextRem === 0,
+            };
+            if (nextRem === 0) {
+                stopTimer();
+            }
+            emit();
+        }, 1000);
+    }
+
+    function confirm() {
+        if (!state.active || !state.ready || state.remaining > 0) {
+            return false;
+        }
+        stopTimer();
+        state = { active: false, remaining: 0, ready: false };
+        emit();
+        onConfirm();
+        return true;
+    }
+
+    function cancel() {
+        stopTimer();
+        state = { active: false, remaining: 0, ready: false };
+        emit();
+    }
+
+    return {
+        getState: () => ({ ...state }),
+        start,
+        confirm,
+        cancel,
+    };
+}
+
+/**
+ * Compute daily chart points & segments, splitting DeepSeek usage into
+ * Normal (solid) and Peak (hatched) segments in both Tokens and Cost modes.
+ */
+export function computeChartSeriesForData({
+    byDay = {},
+    rangeDays = 30,
+    settings = {},
+    getDayKey,
+    getModelColor,
+    hiddenModels = new Set(),
+    now = new Date(),
+}) {
+    const points = [];
+    const activeModelTotals = new Map();
+    let hasPeakSegments = false;
+
+    for (let i = rangeDays - 1; i >= 0; i--) {
+        const date = new Date(now);
+        date.setDate(date.getDate() - i);
+        const dayKey = getDayKey(date);
+        const dayData = byDay[dayKey] || { input: 0, cachedInput: 0, output: 0, total: 0, messageCount: 0, models: {} };
+        const models = dayData.models || {};
+
+        let visibleTokens = 0;
+        let visibleCost = 0;
+        const segments = [];
+
+        const modelEntries = Object.entries(models);
+        if (modelEntries.length > 0) {
+            for (const [modelKey, bucket] of modelEntries) {
+                const parsed = parseModelKey(modelKey);
+                const tokens = (bucket.input || 0) + (bucket.output || 0);
+                const fin = evaluateBucketFinancials(bucket, modelKey, settings);
+                activeModelTotals.set(modelKey, (activeModelTotals.get(modelKey) || 0) + tokens);
+
+                if (hiddenModels.has(modelKey)) continue;
+                visibleTokens += tokens;
+                visibleCost += fin.cost;
+
+                const color = getModelColor(modelKey);
+                if (parsed.source === 'deepseek' && (fin.peakTokens > 0 || fin.peakCost > 0)) {
+                    hasPeakSegments = true;
+                    if (fin.normalTokens > 0 || fin.normalCost > 0) {
+                        segments.push({
+                            modelKey,
+                            isPeakSegment: false,
+                            tokens: fin.normalTokens,
+                            cost: fin.normalCost,
+                            modelTotalTokens: tokens,
+                            modelTotalCost: fin.cost,
+                            color,
+                        });
+                    }
+                    segments.push({
+                        modelKey,
+                        isPeakSegment: true,
+                        tokens: fin.peakTokens,
+                        cost: fin.peakCost,
+                        modelTotalTokens: tokens,
+                        modelTotalCost: fin.cost,
+                        color,
+                    });
+                } else {
+                    segments.push({
+                        modelKey,
+                        isPeakSegment: false,
+                        tokens,
+                        cost: fin.cost,
+                        modelTotalTokens: tokens,
+                        modelTotalCost: fin.cost,
+                        color,
+                    });
+                }
+            }
+        } else if ((dayData.total || 0) > 0) {
+            visibleTokens = dayData.total || 0;
+            visibleCost = Number.isFinite(dayData.cost) ? dayData.cost : 0;
+        }
+
+        points.push({
+            date,
+            dayKey,
+            usage: dayData.total || 0,
+            input: dayData.input || 0,
+            cachedInput: dayData.cachedInput || 0,
+            output: dayData.output || 0,
+            messageCount: dayData.messageCount || 0,
+            models,
+            visibleTokens,
+            visibleCost,
+            segments,
+            displayDate: new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(date),
+            fullDate: new Intl.DateTimeFormat('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }).format(date),
+        });
+    }
+
+    const legendModels = Array.from(activeModelTotals.entries())
+        .sort((a, b) => b[1] - a[1])
+        .map(([modelKey]) => modelKey);
+
+    return { points, legendModels, hasPeakSegments };
+}
+
 // --- Shared Tooltip ---
 
 let globalTooltipEl = null;
@@ -152,6 +440,9 @@ function showDayTooltip(dayPoint, controller, hiddenModels) {
             total,
             reqs,
             peakRequests: bucket.peakRequests || 0,
+            peakTokens: fin.peakTokens,
+            normalCost: fin.normalCost,
+            peakCost: fin.peakCost,
             flexRequests: bucket.flexRequests || 0,
             subProviders: bucket.subProviders || {},
             cost: fin.cost,
@@ -159,7 +450,6 @@ function showDayTooltip(dayPoint, controller, hiddenModels) {
         });
     }
 
-    // If day has unattributed usage (no models breakdown) and nothing is hidden
     if (Object.keys(dayPoint.models || {}).length === 0 && dayPoint.usage > 0) {
         visibleInput = dayPoint.input || 0;
         visibleCached = Math.min(visibleInput, dayPoint.cachedInput || 0);
@@ -184,9 +474,11 @@ function showDayTooltip(dayPoint, controller, hiddenModels) {
 
         const rowHit = row.inp > 0 ? Math.round((row.cached / row.inp) * 100) : 0;
         const tags = [];
-        if (row.peakRequests > 0) tags.push(`${row.peakRequests} peak`);
         if (row.flexRequests > 0) tags.push(`${row.flexRequests} flex`);
         const tagSuffix = tags.length > 0 ? ` · ${tags.join(', ')}` : '';
+        const peakLine = (row.peakCost > 0 || row.peakRequests > 0)
+            ? `<div class="tut-tt-peak-split tut-num">Normal ${formatUsd(row.normalCost)} &middot; Peak ${formatUsd(row.peakCost)} (${row.peakRequests} peak reqs, ${formatCompactNumber(row.peakTokens)} tok)</div>`
+            : '';
 
         return `
             <div class="tut-tt-model-row">
@@ -200,6 +492,7 @@ function showDayTooltip(dayPoint, controller, hiddenModels) {
                 <div class="tut-tt-model-stats tut-num">
                     ${formatExactNumber(row.uncached)} in · ${formatExactNumber(row.cached)} cached (${rowHit}%) · ${formatExactNumber(row.out)} out · ${formatExactNumber(row.reqs)} reqs${escapeHtml(tagSuffix)}
                 </div>
+                ${peakLine}
                 ${subText}
             </div>
         `;
@@ -254,9 +547,9 @@ function hideDayTooltip() {
 
 // --- Dashboard Template & Instance Controller ---
 
-function renderStatCardHtml(title, periodKey, { extraClass = '', extraHeadHtml = '' } = {}) {
+function renderStatCardHtml(title, periodKey, { extraHeadHtml = '' } = {}) {
     return `
-        <div class="tut-stat-card ${extraClass}" data-tut-card="${periodKey}">
+        <div class="tut-stat-card" data-tut-card="${periodKey}">
             <div class="tut-stat-card-head">
                 <div class="tut-stat-title-wrap">
                     <span class="tut-stat-title">${escapeHtml(title)}</span>
@@ -286,11 +579,25 @@ function renderStatCardHtml(title, periodKey, { extraClass = '', extraHeadHtml =
                     <span class="tut-metric-val tut-num" data-tut="${periodKey}-reqs">0</span>
                 </div>
             </div>
+            <div class="tut-breakdown" data-tut="${periodKey}-breakdown" style="display:none;"></div>
         </div>
     `;
 }
 
 function buildDashboardMarkup() {
+    const periodCardsHtml = PERIOD_DEFS.map(def => renderStatCardHtml(
+        def.key === 'session' ? 'Session' : def.label,
+        def.key,
+        def.key === 'session' ? { extraHeadHtml: '<span class="tut-session-since" data-tut="session-since"></span>' } : {},
+    )).join('');
+
+    const periodToggleHtml = PERIOD_DEFS.map(def => `
+        <label class="tut-period-chip">
+            <input type="checkbox" data-tut-period-toggle="${def.key}">
+            <span>${escapeHtml(def.label)}</span>
+        </label>
+    `).join('');
+
     return `
         <div class="tut-root">
             <!-- Live DeepSeek Peak Banner -->
@@ -317,76 +624,179 @@ function buildDashboardMarkup() {
                 <div class="tut-chart-legend" data-tut="chart-legend" style="display:none;"></div>
             </div>
 
-            <!-- Current Session Card -->
-            ${renderStatCardHtml('Current Session', 'session', {
-                extraClass: 'tut-session-card',
-                extraHeadHtml: '<span class="tut-session-since" data-tut="session-since"></span>',
-            })}
-
-            <!-- Stats Grid -->
-            <div class="tut-stats-grid">
-                ${renderStatCardHtml('Today', 'today')}
-                ${renderStatCardHtml('This Week', 'week')}
-                ${renderStatCardHtml('This Month', 'month')}
-                ${renderStatCardHtml('All Time', 'alltime')}
+            <!-- Configurable Period Cost Tables -->
+            <div class="tut-periods-stack" data-tut="periods-stack">
+                ${periodCardsHtml}
+                <div class="tut-periods-empty" data-tut="periods-empty-hint" style="display:none;">
+                    No cost tables selected. Enable periods under Extension Configuration &rarr; Display Settings.
+                </div>
             </div>
 
-            <!-- Config -->
+            <!-- Extension Configuration -->
             <div class="inline-drawer">
                 <div class="inline-drawer-toggle inline-drawer-header">
-                    <b>Config</b>
+                    <b>Extension Configuration</b>
                     <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
                 </div>
                 <div class="inline-drawer-content">
                     <div class="tut-config-controls">
-                        <div class="tut-config-block">
-                            <div class="tut-sync-wrap">
-                                <button type="button" class="menu_button tut-btn" data-tut="refresh-pricing" title="Attempt to fetch current model pricing from public catalogs">
-                                    <i class="fa-solid fa-arrows-rotate" data-tut="refresh-icon"></i>
-                                    <span data-tut="refresh-label">Refresh Pricing</span>
-                                </button>
-                                <span class="tut-sync-meta" data-tut="sync-meta">Not synced yet</span>
+                        <!-- Display Settings -->
+                        <div class="tut-config-section">
+                            <div class="tut-section-title">Display Settings</div>
+
+                            <div class="tut-config-block">
+                                <div class="tut-field-subtitle">Displayed Cost Tables</div>
+                                <div class="tut-period-toggles">${periodToggleHtml}</div>
+                            </div>
+
+                            <div class="tut-config-block">
+                                <div class="tut-field-subtitle">Breakdown Grouping by Provider</div>
+                                <div class="tut-grouping-list" data-tut="provider-grouping-list"></div>
+                            </div>
+
+                            <div class="tut-select-group">
+                                <label class="tut-peak-alert-label"><b>Chat Bar Cost View</b></label>
+                                <select data-tut="wand-period-select" title="Select whether the Chat Bar Extensions menu badge displays Current Session or a selected time period">
+                                    <option value="1d">Current day (Today)</option>
+                                    <option value="session">Current session</option>
+                                    <option value="7d">7D period</option>
+                                    <option value="30d">30D period</option>
+                                    <option value="365d">365D period</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <!-- Provider Settings -->
+                        <div class="tut-config-section">
+                            <div class="tut-section-title">Provider Settings</div>
+
+                            <div class="tut-provider-subcard">
+                                <div class="tut-provider-subhead">DeepSeek</div>
+                                <div class="tut-select-group">
+                                    <label class="tut-peak-alert-label"><b>Peak Alert</b></label>
+                                    <select data-tut="peak-notify-select" title="Alert when sending DeepSeek API requests during 2x Peak Surcharge hours">
+                                        <option value="window">Once per peak window</option>
+                                        <option value="every">Every message during peak</option>
+                                        <option value="off">Off (banner only)</option>
+                                    </select>
+                                </div>
+                                <label class="tut-option-check">
+                                    <input type="checkbox" data-tut="opt-deepseek-disable-peak">
+                                    <span class="tut-check-content">
+                                        <span class="tut-check-title">Disable Peak Pricing (Promo Override)</span>
+                                        <span class="tut-control-desc">Manually suspend the 2&times; peak surcharge during promotional periods.</span>
+                                    </span>
+                                </label>
+                                <div class="tut-promo-date-row" data-tut="deepseek-promo-row" style="display:none;">
+                                    <label class="tut-promo-date-label">End by (optional)</label>
+                                    <div class="tut-promo-date-inputs">
+                                        <input type="date" data-tut="opt-deepseek-promo-end" title="Optional local date after which peak pricing resumes">
+                                        <button type="button" class="menu_button tut-btn tut-btn-xs" data-tut="opt-deepseek-promo-clear" title="Clear end date">Clear</button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="tut-provider-subcard">
+                                <div class="tut-provider-subhead">OpenRouter</div>
+                                <label class="tut-option-check">
+                                    <input type="checkbox" data-tut="opt-openrouter-flex">
+                                    <span class="tut-check-content">
+                                        <span class="tut-check-title">Prefer OpenRouter Flex pricing (<code>:floor</code>)</span>
+                                        <span class="tut-control-desc">Automatically routes OpenRouter requests via <code>:floor</code> (admits lower-cost Flex endpoints with standard fallback) and tracks Flex rates.</span>
+                                    </span>
+                                </label>
+                            </div>
+
+                            <div class="tut-provider-subcard">
+                                <div class="tut-provider-subhead">Chutes</div>
+                                <label class="tut-option-check">
+                                    <input type="checkbox" data-tut="opt-chutes-legacy">
+                                    <span class="tut-check-content">
+                                        <span class="tut-check-title">Legacy Subscriber Account</span>
+                                        <span class="tut-control-desc">Keep PAYG equivalent USD cost totals while alerting at 80% and 100% of your rolling 4-hour spend window or daily 00:00 UTC request quota.</span>
+                                    </span>
+                                </label>
+                                <div class="tut-chutes-legacy-fields" data-tut="chutes-legacy-fields" style="display:none;">
+                                    <div class="tut-config-inputs">
+                                        <div class="tut-price-field">
+                                            <label>4h Spend Window ($USD)</label>
+                                            <div class="tut-price-input-box">
+                                                <span class="tut-price-prefix" aria-hidden="true">$</span>
+                                                <input type="number" data-tut="opt-chutes-spend-cap" step="any" min="0" placeholder="Not set">
+                                            </div>
+                                        </div>
+                                        <div class="tut-price-field">
+                                            <label>Daily Request Quota (UTC)</label>
+                                            <div class="tut-price-input-box">
+                                                <input type="number" data-tut="opt-chutes-req-cap" step="1" min="0" placeholder="Not set">
+                                                <span class="tut-price-suffix" aria-hidden="true">reqs/day</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div class="tut-quota-status tut-num" data-tut="chutes-quota-status"></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Model Colors & Pricing -->
+                        <div class="tut-config-section">
+                            <div class="tut-pricing-header-row">
+                                <span class="tut-section-title">Model Colors &amp; Pricing ($USD/1m tokens)</span>
+                                <div class="tut-sync-wrap">
+                                    <span class="tut-sync-meta" data-tut="sync-meta">Not synced yet</span>
+                                    <button type="button" class="menu_button tut-btn tut-btn-sm" data-tut="refresh-pricing" title="Attempt to fetch current model pricing from public catalogs">
+                                        <i class="fa-solid fa-arrows-rotate" data-tut="refresh-icon"></i>
+                                        <span data-tut="refresh-label">Refresh Pricing</span>
+                                    </button>
+                                </div>
                             </div>
                             <div class="tut-control-desc">
-                                Attempts to fetch current model pricing from public catalogs (OpenRouter, models.dev, and LiteLLM) for your tracked providers. Manually locked prices below are preserved.
+                                Attempts to fetch current model pricing from public catalogs (OpenRouter, Chutes, models.dev, and LiteLLM) for your tracked providers. Manually locked prices below are preserved.
                             </div>
-                        </div>
-
-                        <label class="tut-option-check">
-                            <input type="checkbox" data-tut="opt-openrouter-flex">
-                            <span class="tut-check-content">
-                                <span class="tut-check-title">Prefer OpenRouter Flex pricing (<code>:floor</code>)</span>
-                                <span class="tut-control-desc">Automatically routes OpenRouter requests via <code>:floor</code> (admits lower-cost Flex endpoints with standard fallback) and tracks Flex rates.</span>
-                            </span>
-                        </label>
-
-                        <div class="tut-select-group">
-                            <label class="tut-peak-alert-label"><b>Peak Alert</b></label>
-                            <select data-tut="peak-notify-select" title="Alert when sending DeepSeek API requests during 2x Peak Surcharge hours">
-                                <option value="window">Once per peak window</option>
-                                <option value="every">Every message during peak</option>
-                                <option value="off">Off (banner only)</option>
-                            </select>
-                        </div>
-
-                        <div class="tut-select-group">
-                            <label class="tut-peak-alert-label"><b>Chat Bar Cost View</b></label>
-                            <select data-tut="wand-period-select" title="Select whether the Chat Bar Extensions menu badge displays Current Session or a selected time period">
-                                <option value="1d">Current day (Today)</option>
-                                <option value="session">Current session</option>
-                                <option value="7d">7D period</option>
-                                <option value="30d">30D period</option>
-                                <option value="365d">365D period</option>
-                            </select>
+                            <div class="tut-config-list" data-tut="config-list"></div>
                         </div>
                     </div>
-
-                    <div class="tut-config-subheader">Model Colors &amp; Pricing ($USD/1m tokens)</div>
-                    <div class="tut-config-list" data-tut="config-list"></div>
                 </div>
             </div>
 
-            <!-- Footer Controls -->
+            <!-- Collapsible Data Management -->
+            <div class="inline-drawer">
+                <div class="inline-drawer-toggle inline-drawer-header">
+                    <b>Data Management</b>
+                    <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+                </div>
+                <div class="inline-drawer-content">
+                    <div class="tut-data-mgmt-box">
+                        <div class="tut-data-mgmt-actions">
+                            <button type="button" class="menu_button tut-btn" data-tut="export-csv" title="Download full usage history as CSV">
+                                <i class="fa-solid fa-download"></i>
+                                <span>Export CSV</span>
+                            </button>
+                            <button type="button" class="menu_button tut-btn" data-tut="reset-session" title="Reset session counters">
+                                <i class="fa-solid fa-rotate-left"></i>
+                                <span>Reset Session</span>
+                            </button>
+                            <button type="button" class="menu_button tut-btn tut-btn-reset-all" data-tut="reset-all" title="Reset all tracked usage data">
+                                <i class="fa-solid fa-trash"></i>
+                                <span>Reset All</span>
+                            </button>
+                        </div>
+                        <div class="tut-reset-confirm-bar" data-tut="reset-confirm-bar" style="display:none;">
+                            <span class="tut-reset-confirm-msg">Permanently wipe all tracked token &amp; cost data?</span>
+                            <div class="tut-reset-confirm-btns">
+                                <button type="button" class="menu_button tut-btn tut-btn-reset-confirm" data-tut="reset-all-confirm" disabled>
+                                    Confirm Reset All (3s)
+                                </button>
+                                <button type="button" class="menu_button tut-btn" data-tut="reset-all-cancel">
+                                    Cancel
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Footer Meta -->
             <div class="tut-footer">
                 <div class="tut-footer-meta">
                     <span data-tut="tokenizer-label">Tokenizer: Unknown</span>
@@ -394,20 +804,6 @@ function buildDashboardMarkup() {
                         Token Usage Tracker &middot; Vibecoder9000<br>
                         (Fork by ITSundae)
                     </span>
-                </div>
-                <div class="tut-footer-actions">
-                    <button type="button" class="menu_button tut-btn" data-tut="export-csv" title="Download full usage history as CSV">
-                        <i class="fa-solid fa-download"></i>
-                        <span>Export CSV</span>
-                    </button>
-                    <button type="button" class="menu_button tut-btn" data-tut="reset-session" title="Reset session counters">
-                        <i class="fa-solid fa-rotate-left"></i>
-                        <span>Reset Session</span>
-                    </button>
-                    <button type="button" class="menu_button tut-btn" data-tut="reset-all" title="Reset all tracked usage data">
-                        <i class="fa-solid fa-trash"></i>
-                        <span>Reset All</span>
-                    </button>
                 </div>
             </div>
         </div>
@@ -434,70 +830,171 @@ export function mountExtensionUI(controller) {
     function computeChartSeries(rangeDays) {
         const stats = controller.getStats();
         const settings = controller.getSettings();
-        const byDay = stats.byDay || {};
-        const today = new Date();
-        const points = [];
-        const activeModelTotals = new Map();
+        return computeChartSeriesForData({
+            byDay: stats.byDay || {},
+            rangeDays,
+            settings,
+            getDayKey: controller.getDayKey,
+            getModelColor: controller.getModelColor,
+            hiddenModels,
+            now: new Date(),
+        });
+    }
 
-        for (let i = rangeDays - 1; i >= 0; i--) {
-            const date = new Date(today);
-            date.setDate(date.getDate() - i);
-            const dayKey = controller.getDayKey(date);
-            const dayData = byDay[dayKey] || { input: 0, cachedInput: 0, output: 0, total: 0, messageCount: 0, models: {} };
-            const models = dayData.models || {};
+    function renderPeriodBreakdownHtml(data, settings, periodCost) {
+        const models = data?.models || {};
+        const entries = Object.entries(models).filter(([, b]) =>
+            b && ((b.input || 0) > 0 || (b.output || 0) > 0 || (b.messageCount || 0) > 0),
+        );
+        if (entries.length === 0) return '';
 
-            let visibleTokens = 0;
-            let visibleCost = 0;
-            const segments = [];
+        const groupingMap = settings.display?.providerGrouping || {};
+        const rowFinList = [];
+        let totalPeakReqs = 0;
+        let totalPeakTokens = 0;
+        let totalPeakCost = 0;
+        let totalNormalReqs = 0;
+        let totalNormalTokens = 0;
+        let totalNormalCost = 0;
 
-            const modelEntries = Object.entries(models);
-            if (modelEntries.length > 0) {
-                for (const [modelKey, bucket] of modelEntries) {
-                    const tokens = (bucket.input || 0) + (bucket.output || 0);
-                    const fin = evaluateBucketFinancials(bucket, modelKey, settings);
-                    activeModelTotals.set(modelKey, (activeModelTotals.get(modelKey) || 0) + tokens);
+        for (const [modelKey, bucket] of entries) {
+            const parsed = parseModelKey(modelKey);
+            const fin = evaluateBucketFinancials(bucket, modelKey, settings);
+            const reqs = bucket.messageCount || 0;
+            const peakReqs = Math.min(reqs, bucket.peakRequests || 0);
+            const normalReqs = Math.max(0, reqs - peakReqs);
 
-                    if (hiddenModels.has(modelKey)) continue;
-                    visibleTokens += tokens;
-                    visibleCost += fin.cost;
-                    segments.push({
-                        modelKey,
-                        tokens,
-                        cost: fin.cost,
-                        color: controller.getModelColor(modelKey),
-                    });
-                }
-            } else if ((dayData.total || 0) > 0) {
-                visibleTokens = dayData.total || 0;
-                visibleCost = Number.isFinite(dayData.cost) ? dayData.cost : 0;
-            }
+            totalPeakReqs += peakReqs;
+            totalPeakTokens += fin.peakTokens;
+            totalPeakCost += fin.peakCost;
+            totalNormalReqs += normalReqs;
+            totalNormalTokens += fin.normalTokens;
+            totalNormalCost += fin.normalCost;
 
-            points.push({
-                date,
-                dayKey,
-                usage: dayData.total || 0,
-                input: dayData.input || 0,
-                cachedInput: dayData.cachedInput || 0,
-                output: dayData.output || 0,
-                messageCount: dayData.messageCount || 0,
-                models,
-                visibleTokens,
-                visibleCost,
-                segments,
-                displayDate: new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(date),
-                fullDate: new Intl.DateTimeFormat('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }).format(date),
-            });
+            rowFinList.push({ modelKey, parsed, bucket, fin, reqs, peakReqs });
         }
 
-        const legendModels = Array.from(activeModelTotals.entries())
-            .sort((a, b) => b[1] - a[1])
-            .map(([modelKey]) => modelKey);
+        const displayRows = [];
+        const providerRollups = new Map();
 
-        return { points, legendModels };
+        for (const item of rowFinList) {
+            const mode = groupingMap[item.parsed.source] === 'provider' ? 'provider' : 'model';
+            if (mode === 'provider') {
+                let agg = providerRollups.get(item.parsed.source);
+                if (!agg) {
+                    const meta = SOURCE_METADATA[item.parsed.source] || {};
+                    agg = {
+                        type: 'provider',
+                        source: item.parsed.source,
+                        label: item.parsed.sourceLabel,
+                        color: meta.badgeColor || item.parsed.badgeColor || '#64748b',
+                        modelCount: 0,
+                        input: 0,
+                        cached: 0,
+                        output: 0,
+                        reqs: 0,
+                        cost: 0,
+                        peakReqs: 0,
+                        peakTokens: 0,
+                        peakCost: 0,
+                    };
+                    providerRollups.set(item.parsed.source, agg);
+                    displayRows.push(agg);
+                }
+                const inp = item.bucket.input || 0;
+                const cached = Math.min(inp, item.bucket.cachedInput || 0);
+                agg.modelCount += 1;
+                agg.input += inp;
+                agg.cached += cached;
+                agg.output += item.bucket.output || 0;
+                agg.reqs += item.reqs;
+                agg.cost += item.fin.cost;
+                agg.peakReqs += item.peakReqs;
+                agg.peakTokens += item.fin.peakTokens;
+                agg.peakCost += item.fin.peakCost;
+            } else {
+                const inp = item.bucket.input || 0;
+                const cached = Math.min(inp, item.bucket.cachedInput || 0);
+                displayRows.push({
+                    type: 'model',
+                    source: item.parsed.source,
+                    sourceLabel: item.parsed.sourceLabel,
+                    modelId: item.parsed.modelId,
+                    color: controller.getModelColor(item.modelKey),
+                    input: inp,
+                    cached,
+                    output: item.bucket.output || 0,
+                    reqs: item.reqs,
+                    cost: item.fin.cost,
+                    peakReqs: item.peakReqs,
+                    peakTokens: item.fin.peakTokens,
+                    peakCost: item.fin.peakCost,
+                });
+            }
+        }
+
+        displayRows.sort((a, b) => (b.cost - a.cost) || ((b.input + b.output) - (a.input + a.output)));
+
+        let peakSummaryHtml = '';
+        if (totalPeakReqs > 0 || totalPeakTokens > 0 || (periodCost?.peakCost || 0) > 0) {
+            peakSummaryHtml = `
+                <div class="tut-peak-breakdown-bar tut-num">
+                    <span class="tut-peak-split-item is-normal">
+                        Normal: <b>${formatCompactNumber(totalNormalTokens)}</b> tok &middot; ${totalNormalReqs} reqs &middot; <b>${formatUsd(totalNormalCost)}</b>
+                    </span>
+                    <span class="tut-peak-split-item is-peak">
+                        Peak (2&times;): <b>${formatCompactNumber(totalPeakTokens)}</b> tok &middot; ${totalPeakReqs} reqs &middot; <b>${formatUsd(totalPeakCost)}</b>
+                    </span>
+                </div>
+            `;
+        }
+
+        const rowsHtml = displayRows.map((r) => {
+            const uncached = Math.max(0, r.input - r.cached);
+            const hitPct = r.input > 0 ? Math.round((r.cached / r.input) * 100) : 0;
+            const titleHtml = r.type === 'provider'
+                ? `<span class="tut-source-badge">${escapeHtml(r.label)}</span><span class="tut-bd-model-name">${r.modelCount} ${r.modelCount === 1 ? 'model' : 'models'}</span>`
+                : `<span class="tut-source-badge">${escapeHtml(r.sourceLabel)}</span><span class="tut-bd-model-name" title="${escapeHtml(r.modelId)}">${escapeHtml(r.modelId)}</span>`;
+            const peakSub = (r.peakReqs > 0 || r.peakTokens > 0)
+                ? `<div class="tut-bd-peak-sub tut-num">Peak surcharge: ${r.peakReqs} reqs &middot; ${formatCompactNumber(r.peakTokens)} tok &middot; ${formatUsd(r.peakCost)}</div>`
+                : '';
+
+            return `
+                <div class="tut-bd-row">
+                    <div class="tut-bd-top">
+                        <div class="tut-bd-title">
+                            <span class="tut-legend-swatch" style="background:${escapeHtml(r.color)};"></span>
+                            ${titleHtml}
+                        </div>
+                        <span class="tut-bd-cost tut-num">${formatUsd(r.cost)}</span>
+                    </div>
+                    <div class="tut-bd-stats tut-num">
+                        ${formatCompactNumber(uncached)} in &middot; ${formatCompactNumber(r.cached)} cached (${hitPct}%) &middot; ${formatCompactNumber(r.output)} out &middot; ${r.reqs} reqs
+                    </div>
+                    ${peakSub}
+                </div>
+            `;
+        }).join('');
+
+        return `${peakSummaryHtml}<div class="tut-bd-list">${rowsHtml}</div>`;
     }
 
     function updateStatCards(root, stats, costs) {
-        const applyPeriod = (periodKey, data, fin) => {
+        const settings = controller.getSettings();
+        const visiblePeriods = settings.display?.visiblePeriods || DEFAULT_DISPLAY_SETTINGS.visiblePeriods;
+        let visibleCount = 0;
+
+        for (const def of PERIOD_DEFS) {
+            const cardEl = root.querySelector(`[data-tut-card="${def.key}"]`);
+            const isVisible = Boolean(visiblePeriods[def.key]);
+            if (cardEl) {
+                cardEl.style.display = isVisible ? '' : 'none';
+            }
+            if (!isVisible) continue;
+            visibleCount++;
+
+            const data = stats[def.statsKey] || {};
+            const fin = costs[def.finKey] || { cost: 0, normalCost: 0, peakCost: 0, cacheSavings: 0 };
             const inp = data.input || 0;
             const cached = Math.min(inp, data.cachedInput || 0);
             const uncached = Math.max(0, inp - cached);
@@ -505,13 +1002,14 @@ export function mountExtensionUI(controller) {
             const reqs = data.messageCount || 0;
             const hitPct = inp > 0 ? Math.round((cached / inp) * 100) : 0;
 
-            const uncachedEl = q(root, `${periodKey}-uncached`);
-            const cachedEl = q(root, `${periodKey}-cached`);
-            const hitEl = q(root, `${periodKey}-hitrate`);
-            const outEl = q(root, `${periodKey}-out`);
-            const reqsEl = q(root, `${periodKey}-reqs`);
-            const costEl = q(root, `${periodKey}-cost`);
-            const savedEl = q(root, `${periodKey}-saved`);
+            const uncachedEl = q(root, `${def.key}-uncached`);
+            const cachedEl = q(root, `${def.key}-cached`);
+            const hitEl = q(root, `${def.key}-hitrate`);
+            const outEl = q(root, `${def.key}-out`);
+            const reqsEl = q(root, `${def.key}-reqs`);
+            const costEl = q(root, `${def.key}-cost`);
+            const savedEl = q(root, `${def.key}-saved`);
+            const bdEl = q(root, `${def.key}-breakdown`);
 
             if (uncachedEl) {
                 uncachedEl.textContent = formatCompactNumber(uncached);
@@ -545,13 +1043,22 @@ export function mountExtensionUI(controller) {
                     savedEl.style.display = 'none';
                 }
             }
-        };
+            if (bdEl) {
+                const bdHtml = renderPeriodBreakdownHtml(data, settings, fin);
+                if (bdHtml) {
+                    bdEl.style.display = 'flex';
+                    bdEl.innerHTML = bdHtml;
+                } else {
+                    bdEl.style.display = 'none';
+                    bdEl.innerHTML = '';
+                }
+            }
+        }
 
-        applyPeriod('session', stats.session || {}, costs.session || { cost: 0, cacheSavings: 0 });
-        applyPeriod('today', stats.today, costs.today);
-        applyPeriod('week', stats.thisWeek, costs.thisWeek);
-        applyPeriod('month', stats.thisMonth, costs.thisMonth);
-        applyPeriod('alltime', stats.allTime, costs.allTime);
+        const emptyHint = q(root, 'periods-empty-hint');
+        if (emptyHint) {
+            emptyHint.style.display = visibleCount === 0 ? 'block' : 'none';
+        }
 
         const sinceEl = q(root, 'session-since');
         if (sinceEl) {
@@ -575,29 +1082,33 @@ export function mountExtensionUI(controller) {
         const stats = controller.getStats();
         if (!shouldDisplayDeepSeekBanner(sourceInfo, stats)) {
             banner.style.display = 'none';
-            banner.classList.remove('is-peak', 'is-offpeak');
+            banner.classList.remove('is-peak', 'is-offpeak', 'is-exception');
             return;
         }
 
         const settings = controller.getSettings();
-        const peak = getDeepSeekPeakStatus(new Date(), settings.holidayCache);
+        const peak = getDeepSeekPeakStatus(new Date(), settings.holidayCache, settings.providerSettings?.deepseek);
+        const isException = peak.promoActive || peak.reason === 'holiday';
+
         banner.style.display = 'flex';
         banner.classList.toggle('is-peak', peak.isPeak);
-        banner.classList.toggle('is-offpeak', !peak.isPeak);
+        banner.classList.toggle('is-offpeak', !peak.isPeak && !isException);
+        banner.classList.toggle('is-exception', isException);
 
-        const pillText = peak.isPeak
-            ? '<i class="fa-solid fa-triangle-exclamation"></i> DeepSeek &middot; Peak Surcharge (2&times; Tax)'
-            : '<i class="fa-solid fa-circle-check"></i> DeepSeek &middot; Normal Pricing';
+        let pillText = '<i class="fa-solid fa-circle-check"></i> DeepSeek &middot; Normal Pricing';
+        let detailText = `Next peak window in <b>${escapeHtml(peak.countdown)}</b>`;
 
-        let detailText = '';
         if (peak.isPeak) {
+            pillText = '<i class="fa-solid fa-triangle-exclamation"></i> DeepSeek &middot; Peak Surcharge (2&times; Tax)';
             detailText = `Normal pricing in <b>${escapeHtml(peak.countdown)}</b>`;
+        } else if (peak.promoActive) {
+            pillText = '<i class="fa-solid fa-circle-check"></i> DeepSeek &middot; Peak Disabled';
+            detailText = escapeHtml(peak.exceptionMessage || 'Peak surcharge manually disabled.');
+        } else if (peak.reason === 'holiday') {
+            pillText = `<i class="fa-solid fa-circle-check"></i> DeepSeek &middot; ${escapeHtml(peak.holidayName || 'Chinese Holiday')}`;
+            detailText = `${escapeHtml(peak.exceptionMessage || 'Peak pricing suspended today.')} &middot; Next peak window in <b>${escapeHtml(peak.countdown)}</b>`;
         } else if (peak.reason === 'weekend') {
             detailText = `Weekend &middot; Next peak window in <b>${escapeHtml(peak.countdown)}</b>`;
-        } else if (peak.reason === 'holiday') {
-            detailText = `Chinese holiday &middot; Next peak window in <b>${escapeHtml(peak.countdown)}</b>`;
-        } else {
-            detailText = `Next peak window in <b>${escapeHtml(peak.countdown)}</b>`;
         }
 
         banner.innerHTML = `
@@ -623,7 +1134,6 @@ export function mountExtensionUI(controller) {
         const range = Number(settings.options?.chartRange) || 30;
         const isCurrency = metric === 'cost';
 
-        // Update active toolbar buttons
         root.querySelectorAll('[data-tut-metric]').forEach(btn => {
             btn.classList.toggle('active', btn.getAttribute('data-tut-metric') === metric);
         });
@@ -631,7 +1141,7 @@ export function mountExtensionUI(controller) {
             btn.classList.toggle('active', Number(btn.getAttribute('data-tut-range')) === range);
         });
 
-        const { points, legendModels } = computeChartSeries(range);
+        const { points, legendModels, hasPeakSegments } = computeChartSeries(range);
 
         let rangeTokens = 0;
         let rangeCost = 0;
@@ -643,14 +1153,13 @@ export function mountExtensionUI(controller) {
             summaryEl.textContent = `${range}D: ${formatCompactNumber(rangeTokens)} · ${formatUsd(rangeCost)}`;
         }
 
-        // Render clickable legend
         if (legendEl) {
             if (legendModels.length === 0) {
                 legendEl.style.display = 'none';
                 legendEl.innerHTML = '';
             } else {
                 legendEl.style.display = 'flex';
-                legendEl.innerHTML = legendModels.map((modelKey) => {
+                const pillsHtml = legendModels.map((modelKey) => {
                     const parsed = parseModelKey(modelKey);
                     const color = controller.getModelColor(modelKey);
                     const muted = hiddenModels.has(modelKey);
@@ -662,6 +1171,10 @@ export function mountExtensionUI(controller) {
                         </button>
                     `;
                 }).join('');
+                const peakKeyHtml = hasPeakSegments
+                    ? '<span class="tut-legend-peak-note" title="Hatched top segment represents DeepSeek Peak (2x) usage"><span class="tut-legend-hatch-swatch"></span>Peak (2&times;)</span>'
+                    : '';
+                legendEl.innerHTML = pillsHtml + peakKeyHtml;
 
                 legendEl.querySelectorAll('[data-tut-legend-key]').forEach((btn) => {
                     btn.addEventListener('click', () => {
@@ -684,7 +1197,6 @@ export function mountExtensionUI(controller) {
             }
         }
 
-        // Render SVG
         const rect = canvas.getBoundingClientRect();
         const liveW = Math.round(rect.width || 0);
         const liveH = Math.round(rect.height || 0);
@@ -704,8 +1216,6 @@ export function mountExtensionUI(controller) {
             return;
         }
 
-        // If rendered while hidden (liveW <= 10), keep renderedWidth = 0 so ResizeObserver
-        // immediately re-renders at exact live dimensions once reopened.
         instance.renderedWidth = liveW > 10 ? width : 0;
         canvas.innerHTML = '';
 
@@ -722,11 +1232,46 @@ export function mountExtensionUI(controller) {
             viewBox: `0 0 ${width} ${height}`,
         });
 
+        const defs = createSvgElement('defs');
+        const createdPatterns = new Set();
+        const ensurePeakPattern = (color) => {
+            const safeHex = String(color || '#4f8ff7').replace(/[^a-zA-Z0-9]/g, '');
+            const patternId = `tut-peak-hatch-${instance.mode}-${safeHex}`;
+            if (!createdPatterns.has(patternId)) {
+                createdPatterns.add(patternId);
+                const pattern = createSvgElement('pattern', {
+                    id: patternId,
+                    width: '6',
+                    height: '6',
+                    patternUnits: 'userSpaceOnUse',
+                    patternTransform: 'rotate(45)',
+                });
+                pattern.appendChild(createSvgElement('rect', {
+                    width: '6',
+                    height: '6',
+                    fill: color,
+                    'fill-opacity': '0.86',
+                }));
+                pattern.appendChild(createSvgElement('line', {
+                    x1: '0',
+                    y1: '0',
+                    x2: '0',
+                    y2: '6',
+                    stroke: '#fbbf24',
+                    'stroke-width': '2',
+                    'stroke-opacity': '0.92',
+                }));
+                defs.appendChild(pattern);
+            }
+            return patternId;
+        };
+
         const cursorGroup = createSvgElement('g', { class: 'tut-cursors' });
         const gridGroup = createSvgElement('g', { class: 'tut-grid' });
         const barGroup = createSvgElement('g', { class: 'tut-bars' });
         const labelGroup = createSvgElement('g', { class: 'tut-labels' });
 
+        svg.appendChild(defs);
         svg.appendChild(cursorGroup);
         svg.appendChild(gridGroup);
         svg.appendChild(barGroup);
@@ -796,8 +1341,15 @@ export function mountExtensionUI(controller) {
 
             if (barH > 0) {
                 if (pt.segments.length > 0) {
-                    const sorted = [...pt.segments].sort((a, b) =>
-                        (isCurrency ? b.cost - a.cost : b.tokens - a.tokens));
+                    const sorted = [...pt.segments].sort((a, b) => {
+                        const modelCmp = isCurrency
+                            ? (b.modelTotalCost - a.modelTotalCost)
+                            : (b.modelTotalTokens - a.modelTotalTokens);
+                        if (modelCmp !== 0) return modelCmp;
+                        if (a.modelKey !== b.modelKey) return a.modelKey.localeCompare(b.modelKey);
+                        return Number(a.isPeakSegment) - Number(b.isPeakSegment);
+                    }).filter(seg => (isCurrency ? seg.cost : seg.tokens) > 0);
+
                     let cumY = barY + barH;
                     const r = Math.min(3, barW / 4);
 
@@ -807,7 +1359,7 @@ export function mountExtensionUI(controller) {
                         if (segVal <= 0 || val <= 0) continue;
                         const segH = (segVal / val) * barH;
                         const segY = cumY - segH;
-                        const isTop = segY <= barY + 0.05;
+                        const isTop = sIdx === sorted.length - 1;
                         let pathD;
                         if (segH < r * 2 || !isTop) {
                             pathD = `M ${barX},${cumY} v-${segH} h${barW} v${segH} z`;
@@ -815,13 +1367,22 @@ export function mountExtensionUI(controller) {
                             pathD = `M ${barX},${cumY} v-${segH - r} a${r},${r} 0 0 1 ${r},-${r} h${barW - 2 * r} a${r},${r} 0 0 1 ${r},${r} v${segH - r} z`;
                         }
 
-                        barGroup.appendChild(createSvgElement('path', {
+                        const fillVal = seg.isPeakSegment
+                            ? `url(#${ensurePeakPattern(seg.color)})`
+                            : seg.color;
+                        const attrs = {
                             d: pathD,
-                            fill: seg.color,
+                            fill: fillVal,
                             'data-tut-bar-model': seg.modelKey,
                             'pointer-events': 'none',
                             'shape-rendering': 'geometricPrecision',
-                        }));
+                        };
+                        if (seg.isPeakSegment) {
+                            attrs.stroke = 'rgba(251, 191, 36, 0.78)';
+                            attrs['stroke-width'] = '0.6';
+                        }
+
+                        barGroup.appendChild(createSvgElement('path', attrs));
                         cumY = segY;
                     }
                 } else {
@@ -867,128 +1428,298 @@ export function mountExtensionUI(controller) {
         });
     }
 
+    function renderProviderGroupingControls(root) {
+        const listEl = q(root, 'provider-grouping-list');
+        if (!listEl) return;
+
+        const stats = controller.getStats();
+        const settings = controller.getSettings();
+        const groupingMap = settings.display?.providerGrouping || {};
+
+        const providerMap = new Map();
+        for (const key of Object.keys(stats.byModel || {})) {
+            const parsed = parseModelKey(key);
+            if (!providerMap.has(parsed.source)) {
+                providerMap.set(parsed.source, parsed.sourceLabel);
+            }
+        }
+
+        const providers = Array.from(providerMap.entries()).sort((a, b) => a[1].localeCompare(b[1]));
+        if (providers.length === 0) {
+            listEl.innerHTML = '<div class="tut-control-desc">No tracked providers yet.</div>';
+            return;
+        }
+
+        const currentSources = Array.from(listEl.querySelectorAll('[data-tut-group-source]'))
+            .map(el => el.getAttribute('data-tut-group-source'));
+        const sameProviders = currentSources.length === providers.length &&
+            currentSources.every((s, idx) => s === providers[idx][0]);
+
+        if (!sameProviders) {
+            listEl.innerHTML = providers.map(([source, label]) => `
+                <div class="tut-grouping-row" data-tut-group-source="${escapeHtml(source)}">
+                    <span class="tut-grouping-label">${escapeHtml(label)}</span>
+                    <div class="tut-segmented tut-segmented-xs" role="group">
+                        <button type="button" class="tut-seg-btn" data-tut-group-mode="model">Model</button>
+                        <button type="button" class="tut-seg-btn" data-tut-group-mode="provider">Provider</button>
+                    </div>
+                </div>
+            `).join('');
+
+            listEl.querySelectorAll('[data-tut-group-source]').forEach((row) => {
+                const source = row.getAttribute('data-tut-group-source');
+                row.querySelectorAll('[data-tut-group-mode]').forEach((btn) => {
+                    btn.addEventListener('click', () => {
+                        const mode = btn.getAttribute('data-tut-group-mode') === 'provider' ? 'provider' : 'model';
+                        controller.setProviderGrouping(source, mode);
+                        refreshAllInstances({ skipConfigRebuild: true });
+                    });
+                });
+            });
+        }
+
+        listEl.querySelectorAll('[data-tut-group-source]').forEach((row) => {
+            const source = row.getAttribute('data-tut-group-source');
+            const activeMode = groupingMap[source] === 'provider' ? 'provider' : 'model';
+            row.querySelectorAll('[data-tut-group-mode]').forEach((btn) => {
+                btn.classList.toggle('active', btn.getAttribute('data-tut-group-mode') === activeMode);
+            });
+        });
+    }
+
+    function createModelConfigRowElement(modelKey, settings) {
+        const parsed = parseModelKey(modelKey);
+        const color = controller.getModelColor(modelKey);
+        const priceInfo = resolveCompositePrice(modelKey, settings);
+        const isDeepSeek = parsed.source === 'deepseek';
+
+        const row = document.createElement('div');
+        row.className = 'tut-provider-model-row';
+        row.setAttribute('data-tut-config-key', modelKey);
+
+        const peakInputsHtml = isDeepSeek
+            ? `
+                <div class="tut-peak-subrow">
+                    <div class="tut-peak-subrow-head">
+                        <span>Peak Pricing</span>
+                        <span class="tut-peak-rate-mode" data-tut-peak-mode-label></span>
+                        <button type="button" class="tut-peak-reset-btn" data-tut-peak-reset title="Restore auto-calculated 2x peak rates" style="display:none;">
+                            Reset 2&times;
+                        </button>
+                    </div>
+                    <div class="tut-config-inputs">
+                        <div class="tut-price-field">
+                            <label title="DeepSeek Peak input rate per 1M tokens (auto 2x Normal unless edited)">Peak In</label>
+                            <div class="tut-price-input-box">
+                                <span class="tut-price-prefix" aria-hidden="true">$</span>
+                                <input type="number" data-tut-peak-in step="any" min="0" placeholder="0" value="${escapeHtml(formatPriceInputValue(priceInfo.peakIn))}">
+                                <span class="tut-price-suffix" aria-hidden="true">/1m tokens</span>
+                            </div>
+                        </div>
+                        <div class="tut-price-field">
+                            <label title="DeepSeek Peak cache hit rate per 1M tokens (auto 2x Cache Hit unless edited)">Peak Cache</label>
+                            <div class="tut-price-input-box">
+                                <span class="tut-price-prefix" aria-hidden="true">$</span>
+                                <input type="number" data-tut-peak-cache step="any" min="0" placeholder="0" value="${escapeHtml(formatPriceInputValue(priceInfo.peakCacheRead))}">
+                                <span class="tut-price-suffix" aria-hidden="true">/1m tokens</span>
+                            </div>
+                        </div>
+                        <div class="tut-price-field">
+                            <label title="DeepSeek Peak output rate per 1M tokens (auto 2x Normal Out unless edited)">Peak Out</label>
+                            <div class="tut-price-input-box">
+                                <span class="tut-price-prefix" aria-hidden="true">$</span>
+                                <input type="number" data-tut-peak-out step="any" min="0" placeholder="0" value="${escapeHtml(formatPriceInputValue(priceInfo.peakOut))}">
+                                <span class="tut-price-suffix" aria-hidden="true">/1m tokens</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `
+            : '';
+
+        row.innerHTML = `
+            <div class="tut-config-head">
+                <input type="color" class="tut-color-picker" value="${escapeHtml(color)}" title="Bar color for ${escapeHtml(parsed.displayLabel)}">
+                <span class="tut-config-model" title="${escapeHtml(parsed.modelId)}">${escapeHtml(parsed.modelId)}</span>
+                <span class="tut-price-tag ${priceInfo.manualLocked ? 'is-locked' : ''}" data-tut-row-tag></span>
+                <button type="button" class="tut-lock-btn ${priceInfo.manualLocked ? 'is-locked' : ''}" data-tut-row-lock title=""></button>
+            </div>
+            <div class="tut-config-inputs">
+                <div class="tut-price-field">
+                    <label title="${isDeepSeek ? 'Normal (1x) input rate per 1M tokens' : 'Uncached input rate per 1M tokens'}">
+                        ${isDeepSeek ? 'Normal In' : 'Uncached In'}
+                    </label>
+                    <div class="tut-price-input-box">
+                        <span class="tut-price-prefix" aria-hidden="true">$</span>
+                        <input type="number" data-tut-pin step="any" min="0" placeholder="0" value="${escapeHtml(formatPriceInputValue(priceInfo.in))}">
+                        <span class="tut-price-suffix" aria-hidden="true">/1m tokens</span>
+                    </div>
+                </div>
+                <div class="tut-price-field">
+                    <label title="Prompt cache read / hit rate per 1M tokens">Cache Hit</label>
+                    <div class="tut-price-input-box">
+                        <span class="tut-price-prefix" aria-hidden="true">$</span>
+                        <input type="number" data-tut-pcache step="any" min="0" placeholder="0" value="${escapeHtml(formatPriceInputValue(priceInfo.cacheRead))}">
+                        <span class="tut-price-suffix" aria-hidden="true">/1m tokens</span>
+                    </div>
+                </div>
+                <div class="tut-price-field">
+                    <label title="${isDeepSeek ? 'Normal (1x) output rate per 1M tokens' : 'Output rate per 1M tokens'}">
+                        ${isDeepSeek ? 'Normal Out' : 'Output'}
+                    </label>
+                    <div class="tut-price-input-box">
+                        <span class="tut-price-prefix" aria-hidden="true">$</span>
+                        <input type="number" data-tut-pout step="any" min="0" placeholder="0" value="${escapeHtml(formatPriceInputValue(priceInfo.out))}">
+                        <span class="tut-price-suffix" aria-hidden="true">/1m tokens</span>
+                    </div>
+                </div>
+            </div>
+            ${peakInputsHtml}
+        `;
+
+        const colorInput = row.querySelector('.tut-color-picker');
+        const inEl = row.querySelector('[data-tut-pin]');
+        const cacheEl = row.querySelector('[data-tut-pcache]');
+        const outEl = row.querySelector('[data-tut-pout]');
+        const lockBtn = row.querySelector('[data-tut-row-lock]');
+
+        colorInput.addEventListener('change', () => {
+            controller.setModelColor(modelKey, colorInput.value);
+            refreshAllCharts();
+            syncConfigRowValues(row, modelKey);
+        });
+
+        let debounceTimer = null;
+        const commitNormalPrices = () => {
+            controller.setManualModelPrice(modelKey, {
+                in: inEl.value,
+                cacheRead: cacheEl.value,
+                out: outEl.value,
+            });
+            refreshAllInstances({ skipConfigRebuild: false });
+        };
+
+        [inEl, cacheEl, outEl].forEach((inp) => {
+            inp.addEventListener('input', () => {
+                clearTimeout(debounceTimer);
+                debounceTimer = setTimeout(commitNormalPrices, 350);
+            });
+        });
+
+        if (isDeepSeek) {
+            const pInEl = row.querySelector('[data-tut-peak-in]');
+            const pCacheEl = row.querySelector('[data-tut-peak-cache]');
+            const pOutEl = row.querySelector('[data-tut-peak-out]');
+            const pResetBtn = row.querySelector('[data-tut-peak-reset]');
+
+            let peakDebounce = null;
+            const commitPeakPrices = () => {
+                controller.setManualPeakPrice(modelKey, {
+                    peakIn: pInEl.value,
+                    peakCacheRead: pCacheEl.value,
+                    peakOut: pOutEl.value,
+                });
+                refreshAllInstances({ skipConfigRebuild: false });
+            };
+
+            [pInEl, pCacheEl, pOutEl].forEach((inp) => {
+                inp.addEventListener('input', () => {
+                    clearTimeout(peakDebounce);
+                    peakDebounce = setTimeout(commitPeakPrices, 350);
+                });
+            });
+
+            if (pResetBtn) {
+                pResetBtn.addEventListener('click', () => {
+                    controller.resetManualPeakPrice(modelKey);
+                    refreshAllInstances();
+                });
+            }
+        }
+
+        lockBtn.addEventListener('click', () => {
+            const current = resolveCompositePrice(modelKey, controller.getSettings());
+            if (current.manualLocked) {
+                controller.unlockModelPrice(modelKey);
+            } else {
+                controller.setManualModelPrice(modelKey, {
+                    in: inEl.value || 0,
+                    cacheRead: cacheEl.value || inEl.value || 0,
+                    out: outEl.value || 0,
+                });
+            }
+            refreshAllInstances();
+        });
+
+        syncConfigRowValues(row, modelKey);
+        return row;
+    }
+
     function renderConfigRows(root) {
         const listEl = q(root, 'config-list');
         if (!listEl) return;
 
         const stats = controller.getStats();
         const settings = controller.getSettings();
-        const modelKeys = Object.keys(stats.byModel || {}).sort((a, b) => a.localeCompare(b));
+        const rawKeys = Object.keys(stats.byModel || {});
 
-        if (modelKeys.length === 0) {
+        if (rawKeys.length === 0) {
             listEl.innerHTML = '<div style="font-size:12px;opacity:0.6;padding:10px;text-align:center;">No models tracked yet</div>';
             return;
         }
 
+        const groupsMap = new Map();
+        for (const modelKey of rawKeys) {
+            const parsed = parseModelKey(modelKey);
+            if (!groupsMap.has(parsed.source)) {
+                groupsMap.set(parsed.source, {
+                    source: parsed.source,
+                    sourceLabel: parsed.sourceLabel,
+                    keys: [],
+                });
+            }
+            groupsMap.get(parsed.source).keys.push(modelKey);
+        }
+
+        const sortedGroups = Array.from(groupsMap.values())
+            .sort((a, b) => a.sourceLabel.localeCompare(b.sourceLabel));
+        const expectedKeys = [];
+        for (const grp of sortedGroups) {
+            grp.keys.sort((a, b) => parseModelKey(a).modelId.localeCompare(parseModelKey(b).modelId));
+            expectedKeys.push(...grp.keys);
+        }
+
         const existingKeys = Array.from(listEl.querySelectorAll('[data-tut-config-key]'))
             .map(el => el.getAttribute('data-tut-config-key'));
-        const sameKeyList = existingKeys.length === modelKeys.length &&
-            existingKeys.every((k, i) => k === modelKeys[i]);
+        const sameKeyList = existingKeys.length === expectedKeys.length &&
+            existingKeys.every((k, i) => k === expectedKeys[i]);
 
         if (!sameKeyList) {
             listEl.innerHTML = '';
-            for (const modelKey of modelKeys) {
-                const parsed = parseModelKey(modelKey);
-                const color = controller.getModelColor(modelKey);
-                const priceInfo = resolveCompositePrice(modelKey, settings);
+            for (const grp of sortedGroups) {
+                const box = document.createElement('div');
+                box.className = 'tut-provider-price-box';
+                box.setAttribute('data-tut-provider-box', grp.source);
 
-                const row = document.createElement('div');
-                row.className = 'tut-config-row';
-                row.setAttribute('data-tut-config-key', modelKey);
-
-                const isDeepSeek = parsed.source === 'deepseek';
-                const hasFlex = parsed.source === 'openrouter' && Number.isFinite(priceInfo.flexIn);
-
-                row.innerHTML = `
-                    <div class="tut-config-head">
-                        <input type="color" class="tut-color-picker" value="${escapeHtml(color)}" title="Bar color for ${escapeHtml(parsed.displayLabel)}">
-                        <span class="tut-source-badge">${escapeHtml(parsed.sourceLabel)}</span>
-                        <span class="tut-config-model" title="${escapeHtml(parsed.modelId)}">${escapeHtml(parsed.modelId)}</span>
-                        <span class="tut-price-tag ${priceInfo.manualLocked ? 'is-locked' : ''}" data-tut-row-tag></span>
-                        <button type="button" class="tut-lock-btn ${priceInfo.manualLocked ? 'is-locked' : ''}" data-tut-row-lock title=""></button>
-                    </div>
-                    <div class="tut-config-inputs">
-                        <div class="tut-price-field">
-                            <label title="${isDeepSeek ? 'Normal (1x) input rate per 1M tokens — Peak hours add a 2x surcharge' : 'Uncached input rate per 1M tokens'}">
-                                ${isDeepSeek ? 'Normal In' : 'Uncached In'}
-                            </label>
-                            <div class="tut-price-input-box">
-                                <span class="tut-price-prefix" aria-hidden="true">$</span>
-                                <input type="number" data-tut-pin step="any" min="0" placeholder="0" value="${escapeHtml(formatPriceInputValue(priceInfo.in))}">
-                                <span class="tut-price-suffix" aria-hidden="true">/1m tokens</span>
-                            </div>
-                        </div>
-                        <div class="tut-price-field">
-                            <label title="Prompt cache read / hit rate per 1M tokens">Cache Hit</label>
-                            <div class="tut-price-input-box">
-                                <span class="tut-price-prefix" aria-hidden="true">$</span>
-                                <input type="number" data-tut-pcache step="any" min="0" placeholder="0" value="${escapeHtml(formatPriceInputValue(priceInfo.cacheRead))}">
-                                <span class="tut-price-suffix" aria-hidden="true">/1m tokens</span>
-                            </div>
-                        </div>
-                        <div class="tut-price-field">
-                            <label title="${isDeepSeek ? 'Normal (1x) output rate per 1M tokens — Peak hours add a 2x surcharge' : 'Output rate per 1M tokens'}">
-                                ${isDeepSeek ? 'Normal Out' : 'Output'}
-                            </label>
-                            <div class="tut-price-input-box">
-                                <span class="tut-price-prefix" aria-hidden="true">$</span>
-                                <input type="number" data-tut-pout step="any" min="0" placeholder="0" value="${escapeHtml(formatPriceInputValue(priceInfo.out))}">
-                                <span class="tut-price-suffix" aria-hidden="true">/1m tokens</span>
-                            </div>
-                        </div>
-                    </div>
+                const head = document.createElement('div');
+                head.className = 'tut-provider-price-head';
+                head.innerHTML = `
+                    <span class="tut-source-badge">${escapeHtml(grp.sourceLabel)}</span>
+                    <span class="tut-provider-price-count">${grp.keys.length} ${grp.keys.length === 1 ? 'model' : 'models'}</span>
                 `;
+                box.appendChild(head);
 
-                const colorInput = row.querySelector('.tut-color-picker');
-                const inEl = row.querySelector('[data-tut-pin]');
-                const cacheEl = row.querySelector('[data-tut-pcache]');
-                const outEl = row.querySelector('[data-tut-pout]');
-                const lockBtn = row.querySelector('[data-tut-row-lock]');
-
-                colorInput.addEventListener('change', () => {
-                    controller.setModelColor(modelKey, colorInput.value);
-                    refreshAllCharts();
-                    syncConfigRowValues(row, modelKey);
-                });
-
-                let debounceTimer = null;
-                const commitPrices = () => {
-                    controller.setManualModelPrice(modelKey, {
-                        in: inEl.value,
-                        cacheRead: cacheEl.value,
-                        out: outEl.value,
-                    });
-                    refreshAllInstances({ skipConfigRebuild: false });
-                };
-
-                [inEl, cacheEl, outEl].forEach((inp) => {
-                    inp.addEventListener('input', () => {
-                        clearTimeout(debounceTimer);
-                        debounceTimer = setTimeout(commitPrices, 350);
-                    });
-                });
-
-                lockBtn.addEventListener('click', () => {
-                    const current = resolveCompositePrice(modelKey, controller.getSettings());
-                    if (current.manualLocked) {
-                        controller.unlockModelPrice(modelKey);
-                    } else {
-                        controller.setManualModelPrice(modelKey, {
-                            in: inEl.value || 0,
-                            cacheRead: cacheEl.value || inEl.value || 0,
-                            out: outEl.value || 0,
-                        });
-                    }
-                    refreshAllInstances();
-                });
-
-                syncConfigRowValues(row, modelKey, isDeepSeek, hasFlex);
-                listEl.appendChild(row);
+                const body = document.createElement('div');
+                body.className = 'tut-provider-price-models';
+                for (const modelKey of grp.keys) {
+                    body.appendChild(createModelConfigRowElement(modelKey, settings));
+                }
+                box.appendChild(body);
+                listEl.appendChild(box);
             }
             return;
         }
 
-        // Update existing rows in-place without destroying active input focus
         listEl.querySelectorAll('[data-tut-config-key]').forEach((row) => {
             const key = row.getAttribute('data-tut-config-key');
             if (!key) return;
@@ -1016,9 +1747,7 @@ export function mountExtensionUI(controller) {
         if (tagEl) {
             tagEl.classList.toggle('is-locked', Boolean(priceInfo.manualLocked));
             if (priceInfo.manualLocked) {
-                tagEl.textContent = isDeepSeek ? 'Locked · 2× Peak Tax' : 'Locked';
-            } else if (isDeepSeek) {
-                tagEl.textContent = '2× Peak Tax auto';
+                tagEl.textContent = 'Locked';
             } else if (hasFlex) {
                 tagEl.textContent = `Flex $${formatPriceInputValue(priceInfo.flexIn)}`;
             } else if (priceInfo.resolved) {
@@ -1047,6 +1776,30 @@ export function mountExtensionUI(controller) {
         if (outEl && document.activeElement !== outEl) {
             outEl.value = formatPriceInputValue(priceInfo.out);
         }
+
+        if (isDeepSeek) {
+            const pInEl = row.querySelector('[data-tut-peak-in]');
+            const pCacheEl = row.querySelector('[data-tut-peak-cache]');
+            const pOutEl = row.querySelector('[data-tut-peak-out]');
+            const pModeLabel = row.querySelector('[data-tut-peak-mode-label]');
+            const pResetBtn = row.querySelector('[data-tut-peak-reset]');
+
+            if (pInEl && document.activeElement !== pInEl) {
+                pInEl.value = formatPriceInputValue(priceInfo.peakIn);
+            }
+            if (pCacheEl && document.activeElement !== pCacheEl) {
+                pCacheEl.value = formatPriceInputValue(priceInfo.peakCacheRead);
+            }
+            if (pOutEl && document.activeElement !== pOutEl) {
+                pOutEl.value = formatPriceInputValue(priceInfo.peakOut);
+            }
+            if (pModeLabel) {
+                pModeLabel.textContent = priceInfo.customPeak ? '(custom)' : '(auto 2\u00d7)';
+            }
+            if (pResetBtn) {
+                pResetBtn.style.display = priceInfo.customPeak ? 'inline-flex' : 'none';
+            }
+        }
     }
 
     function updateInstance(instance, { skipConfigRebuild = false } = {}) {
@@ -1056,9 +1809,22 @@ export function mountExtensionUI(controller) {
         const settings = controller.getSettings();
         const sourceInfo = controller.getActiveSourceInfo();
 
+        // Sync aposematic Reset All text color against active SillyTavern Main Text theme color
+        try {
+            const rootStyle = getComputedStyle(root);
+            const bodyStyle = getComputedStyle(document.body);
+            const mainTextColor = rootStyle.getPropertyValue('--SmartThemeBodyColor').trim() ||
+                bodyStyle.getPropertyValue('--SmartThemeBodyColor').trim() ||
+                bodyStyle.color;
+            root.style.setProperty('--tut-reset-all-color', pickAposematicResetColor(mainTextColor));
+        } catch {
+            root.style.setProperty('--tut-reset-all-color', '#ff4d2e');
+        }
+
         updatePeakBanner(root);
         updateStatCards(root, stats, costs);
         renderChartForInstance(instance);
+        renderProviderGroupingControls(root);
         if (!skipConfigRebuild) {
             renderConfigRows(root);
         }
@@ -1066,14 +1832,58 @@ export function mountExtensionUI(controller) {
         const tokEl = q(root, 'tokenizer-label');
         if (tokEl) tokEl.textContent = `Tokenizer: ${stats.tokenizer || 'Unknown'}`;
 
-        const flexCheck = q(root, 'opt-openrouter-flex');
-        if (flexCheck) flexCheck.checked = Boolean(settings.options?.openRouterFlex);
-
-        const notifySel = q(root, 'peak-notify-select');
-        if (notifySel) notifySel.value = settings.options?.peakNotifyMode || 'window';
+        // Display settings checkboxes
+        const visiblePeriods = settings.display?.visiblePeriods || DEFAULT_DISPLAY_SETTINGS.visiblePeriods;
+        root.querySelectorAll('[data-tut-period-toggle]').forEach((cb) => {
+            const key = cb.getAttribute('data-tut-period-toggle');
+            cb.checked = Boolean(visiblePeriods[key]);
+        });
 
         const wandSel = q(root, 'wand-period-select');
         if (wandSel) wandSel.value = settings.options?.wandCostPeriod || '1d';
+
+        // Provider settings: DeepSeek
+        const notifySel = q(root, 'peak-notify-select');
+        if (notifySel) notifySel.value = settings.options?.peakNotifyMode || 'window';
+
+        const dsPromoCheck = q(root, 'opt-deepseek-disable-peak');
+        const dsPromoEnd = q(root, 'opt-deepseek-promo-end');
+        const dsPromoRow = q(root, 'deepseek-promo-row');
+        const dsSettings = settings.providerSettings?.deepseek || {};
+        if (dsPromoCheck) dsPromoCheck.checked = Boolean(dsSettings.disablePeakPricing);
+        if (dsPromoRow) dsPromoRow.style.display = dsSettings.disablePeakPricing ? 'flex' : 'none';
+        if (dsPromoEnd && document.activeElement !== dsPromoEnd) {
+            dsPromoEnd.value = dsSettings.promoEndBy || '';
+        }
+
+        // Provider settings: OpenRouter
+        const flexCheck = q(root, 'opt-openrouter-flex');
+        if (flexCheck) flexCheck.checked = Boolean(settings.options?.openRouterFlex);
+
+        // Provider settings: Chutes
+        const chutesSettings = settings.providerSettings?.chutes || {};
+        const chutesLegacyCheck = q(root, 'opt-chutes-legacy');
+        const chutesFields = q(root, 'chutes-legacy-fields');
+        const chutesSpendEl = q(root, 'opt-chutes-spend-cap');
+        const chutesReqEl = q(root, 'opt-chutes-req-cap');
+        const chutesStatusEl = q(root, 'chutes-quota-status');
+
+        if (chutesLegacyCheck) chutesLegacyCheck.checked = Boolean(chutesSettings.legacySubscriber);
+        if (chutesFields) chutesFields.style.display = chutesSettings.legacySubscriber ? 'flex' : 'none';
+        if (chutesSpendEl && document.activeElement !== chutesSpendEl) {
+            chutesSpendEl.value = Number.isFinite(chutesSettings.windowSpendCapUsd) && chutesSettings.windowSpendCapUsd > 0
+                ? String(chutesSettings.windowSpendCapUsd)
+                : '';
+        }
+        if (chutesReqEl && document.activeElement !== chutesReqEl) {
+            chutesReqEl.value = Number.isFinite(chutesSettings.dailyRequestCap) && chutesSettings.dailyRequestCap > 0
+                ? String(chutesSettings.dailyRequestCap)
+                : '';
+        }
+        if (chutesStatusEl && controller.getChutesQuotaSnapshot) {
+            const snap = controller.getChutesQuotaSnapshot();
+            chutesStatusEl.textContent = `4h window: $${snap.windowSpendUsd.toFixed(2)} (${snap.windowCount} reqs) · Today UTC: ${snap.dailyCount} reqs`;
+        }
 
         const refreshLabel = q(root, 'refresh-label');
         if (refreshLabel) {
@@ -1104,7 +1914,7 @@ export function mountExtensionUI(controller) {
         const sourceInfo = controller.getActiveSourceInfo();
         const settings = controller.getSettings();
         const peak = sourceInfo.isDeepSeek
-            ? getDeepSeekPeakStatus(new Date(), settings.holidayCache)
+            ? getDeepSeekPeakStatus(new Date(), settings.holidayCache, settings.providerSettings?.deepseek)
             : null;
 
         const quickCostStr = formatUsd(quick.cost);
@@ -1145,7 +1955,7 @@ export function mountExtensionUI(controller) {
         };
         instances.add(instance);
 
-        // Wire toolbar controls
+        // Chart metric & range
         hostEl.querySelectorAll('[data-tut-metric]').forEach((btn) => {
             btn.addEventListener('click', () => {
                 const metric = btn.getAttribute('data-tut-metric');
@@ -1162,7 +1972,105 @@ export function mountExtensionUI(controller) {
             });
         });
 
-        // Options & Sync
+        // Display settings: Displayed Cost Tables
+        hostEl.querySelectorAll('[data-tut-period-toggle]').forEach((cb) => {
+            cb.addEventListener('change', () => {
+                const key = cb.getAttribute('data-tut-period-toggle');
+                controller.setDisplayPeriodVisible(key, cb.checked);
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        });
+
+        const wandSel = q(hostEl, 'wand-period-select');
+        if (wandSel) {
+            wandSel.addEventListener('change', () => {
+                controller.setOption('wandCostPeriod', wandSel.value);
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        // Provider Settings: DeepSeek
+        const notifySel = q(hostEl, 'peak-notify-select');
+        if (notifySel) {
+            notifySel.addEventListener('change', () => {
+                controller.setOption('peakNotifyMode', notifySel.value);
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        const dsPromoCheck = q(hostEl, 'opt-deepseek-disable-peak');
+        if (dsPromoCheck) {
+            dsPromoCheck.addEventListener('change', () => {
+                controller.updateProviderSettings('deepseek', { disablePeakPricing: dsPromoCheck.checked });
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        const dsPromoEnd = q(hostEl, 'opt-deepseek-promo-end');
+        if (dsPromoEnd) {
+            dsPromoEnd.addEventListener('change', () => {
+                controller.updateProviderSettings('deepseek', { promoEndBy: dsPromoEnd.value || '' });
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        const dsPromoClear = q(hostEl, 'opt-deepseek-promo-clear');
+        if (dsPromoClear) {
+            dsPromoClear.addEventListener('click', () => {
+                controller.updateProviderSettings('deepseek', { promoEndBy: '' });
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        // Provider Settings: OpenRouter
+        const flexCheck = q(hostEl, 'opt-openrouter-flex');
+        if (flexCheck) {
+            flexCheck.addEventListener('change', () => {
+                controller.setOption('openRouterFlex', flexCheck.checked);
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        // Provider Settings: Chutes
+        const chutesLegacyCheck = q(hostEl, 'opt-chutes-legacy');
+        if (chutesLegacyCheck) {
+            chutesLegacyCheck.addEventListener('change', () => {
+                controller.updateProviderSettings('chutes', { legacySubscriber: chutesLegacyCheck.checked });
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        const chutesSpendEl = q(hostEl, 'opt-chutes-spend-cap');
+        if (chutesSpendEl) {
+            let spendTimer = null;
+            chutesSpendEl.addEventListener('input', () => {
+                clearTimeout(spendTimer);
+                spendTimer = setTimeout(() => {
+                    const num = Number.parseFloat(chutesSpendEl.value);
+                    controller.updateProviderSettings('chutes', {
+                        windowSpendCapUsd: Number.isFinite(num) && num > 0 ? num : null,
+                    });
+                    refreshAllInstances({ skipConfigRebuild: true });
+                }, 300);
+            });
+        }
+
+        const chutesReqEl = q(hostEl, 'opt-chutes-req-cap');
+        if (chutesReqEl) {
+            let reqTimer = null;
+            chutesReqEl.addEventListener('input', () => {
+                clearTimeout(reqTimer);
+                reqTimer = setTimeout(() => {
+                    const num = Number.parseInt(chutesReqEl.value, 10);
+                    controller.updateProviderSettings('chutes', {
+                        dailyRequestCap: Number.isFinite(num) && num > 0 ? num : null,
+                    });
+                    refreshAllInstances({ skipConfigRebuild: true });
+                }, 300);
+            });
+        }
+
+        // Refresh Pricing button
         const refreshBtn = q(hostEl, 'refresh-pricing');
         if (refreshBtn) {
             refreshBtn.addEventListener('click', async () => {
@@ -1178,31 +2086,7 @@ export function mountExtensionUI(controller) {
             });
         }
 
-        const flexCheck = q(hostEl, 'opt-openrouter-flex');
-        if (flexCheck) {
-            flexCheck.addEventListener('change', () => {
-                controller.setOption('openRouterFlex', flexCheck.checked);
-                refreshAllInstances({ skipConfigRebuild: true });
-            });
-        }
-
-        const notifySel = q(hostEl, 'peak-notify-select');
-        if (notifySel) {
-            notifySel.addEventListener('change', () => {
-                controller.setOption('peakNotifyMode', notifySel.value);
-                refreshAllInstances({ skipConfigRebuild: true });
-            });
-        }
-
-        const wandSel = q(hostEl, 'wand-period-select');
-        if (wandSel) {
-            wandSel.addEventListener('change', () => {
-                controller.setOption('wandCostPeriod', wandSel.value);
-                refreshAllInstances({ skipConfigRebuild: true });
-            });
-        }
-
-        // Footer buttons
+        // Data Management buttons + 3-second countdown Reset All confirmation
         const exportBtn = q(hostEl, 'export-csv');
         if (exportBtn) exportBtn.addEventListener('click', () => controller.exportCsv());
 
@@ -1216,17 +2100,41 @@ export function mountExtensionUI(controller) {
         }
 
         const resetAllBtn = q(hostEl, 'reset-all');
-        if (resetAllBtn) {
-            resetAllBtn.addEventListener('click', () => {
-                if (confirm('Are you sure you want to reset ALL token usage data? This cannot be undone.')) {
-                    controller.resetAll();
-                    refreshAllInstances();
-                    globalThis.toastr?.success?.('All token usage stats reset');
+        const confirmBar = q(hostEl, 'reset-confirm-bar');
+        const confirmBtn = q(hostEl, 'reset-all-confirm');
+        const cancelBtn = q(hostEl, 'reset-all-cancel');
+
+        const countdown = createResetAllCountdown({
+            durationSec: 3,
+            onStateChange: (st) => {
+                if (!confirmBar || !confirmBtn) return;
+                confirmBar.style.display = st.active ? 'flex' : 'none';
+                if (resetAllBtn) resetAllBtn.disabled = st.active;
+                if (st.active) {
+                    confirmBtn.disabled = !st.ready;
+                    confirmBtn.textContent = st.ready
+                        ? 'Confirm Reset All'
+                        : `Confirm Reset All (${st.remaining}s)`;
                 }
-            });
+            },
+            onConfirm: () => {
+                controller.resetAll();
+                refreshAllInstances();
+                globalThis.toastr?.success?.('All token usage stats reset');
+            },
+        });
+
+        if (resetAllBtn) {
+            resetAllBtn.addEventListener('click', () => countdown.start());
+        }
+        if (confirmBtn) {
+            confirmBtn.addEventListener('click', () => countdown.confirm());
+        }
+        if (cancelBtn) {
+            cancelBtn.addEventListener('click', () => countdown.cancel());
         }
 
-        // ResizeObserver per chart canvas so opening collapsed drawers or resizing floating panel re-renders cleanly
+        // ResizeObserver per chart canvas
         const canvas = q(hostEl, 'chart-canvas');
         if (canvas && typeof ResizeObserver !== 'undefined') {
             const ro = new ResizeObserver((entries) => {
@@ -1327,7 +2235,6 @@ export function mountExtensionUI(controller) {
             floatingInstance = createDashboardInstance(bodyTarget, 'floating');
         }
 
-        // Dragging via pointer events
         const dragHandle = panel.querySelector('[data-tut-drag-handle]');
         let dragState = null;
         if (dragHandle) {
@@ -1362,7 +2269,6 @@ export function mountExtensionUI(controller) {
             dragHandle.addEventListener('pointercancel', finishDrag);
         }
 
-        // Persist width changes on resize
         if (typeof ResizeObserver !== 'undefined') {
             let resizeDebounce = null;
             const panelRo = new ResizeObserver((entries) => {
@@ -1417,7 +2323,6 @@ export function mountExtensionUI(controller) {
         updateWandAndFloatingChrome();
     }
 
-    // Mount floating panel if it was previously left open
     if (controller.getSettings().floatingPanel?.isOpen) {
         ensureFloatingPanel();
     }
@@ -1454,7 +2359,6 @@ export function mountExtensionUI(controller) {
         setTimeout(() => menuObserver.disconnect(), 30000);
     }
 
-    // Watch connection source dropdowns + window resize
     const handleConnectionDomChange = () => {
         for (const inst of instances) {
             updatePeakBanner(inst.root);
@@ -1479,7 +2383,6 @@ export function mountExtensionUI(controller) {
         refreshAllCharts();
     });
 
-    // Periodic 30s tick to keep DeepSeek Peak countdowns accurate
     setInterval(() => {
         for (const inst of instances) {
             updatePeakBanner(inst.root);
