@@ -33,11 +33,13 @@ import {
 } from './src/constants.js';
 import { getDeepSeekPeakStatus } from './src/deepseek-peak.js';
 import {
-    createEmptyChutesQuotaState,
-    getChutesQuotaSnapshot,
-    recordChutesQuotaEvent,
-    sanitizeChutesQuotaState,
-} from './src/chutes-quota.js';
+    createDefaultProviderQuotaConfig,
+    getProviderQuotaSnapshot,
+    migrateLegacyChutesQuota,
+    recordProviderQuotaEvent,
+    sanitizeProviderQuotaConfig,
+    sanitizeProviderQuotaState,
+} from './src/provider-quota.js';
 import {
     computeQuickPeriodSummary,
     evaluateBucketFinancials,
@@ -57,7 +59,7 @@ import {
     migrateToV3,
     serializeUsage,
 } from './storage.js';
-import { mountExtensionUI } from './src/ui.js';
+import { formatCacheHitPct, mountExtensionUI } from './src/ui.js';
 
 const defaultSettings = {
     showInTopBar: true,
@@ -71,7 +73,8 @@ const defaultSettings = {
     options: { ...DEFAULT_OPTIONS },
     display: structuredClone(DEFAULT_DISPLAY_SETTINGS),
     providerSettings: structuredClone(DEFAULT_PROVIDER_SETTINGS),
-    chutesQuota: createEmptyChutesQuotaState(),
+    providerQuotas: {},
+    providerQuotaState: {},
     floatingPanel: { ...DEFAULT_FLOATING_PANEL },
     chartWidths: { drawer: 0, floating: 0 },
     usage: serializeUsage(createEmptyRuntime()),
@@ -126,8 +129,17 @@ function loadSettings() {
     if (!settings.display.providerGrouping || typeof settings.display.providerGrouping !== 'object') {
         settings.display.providerGrouping = {};
     }
+    for (const [k, v] of Object.entries(DEFAULT_DISPLAY_SETTINGS)) {
+        if (k === 'visiblePeriods' || k === 'providerGrouping') continue;
+        if (settings.display[k] === undefined) {
+            settings.display[k] = v;
+        }
+    }
     if (!settings.providerSettings || typeof settings.providerSettings !== 'object') {
         settings.providerSettings = structuredClone(DEFAULT_PROVIDER_SETTINGS);
+    }
+    if (!settings.providerSettings.selectedQuotaProvider) {
+        settings.providerSettings.selectedQuotaProvider = DEFAULT_PROVIDER_SETTINGS.selectedQuotaProvider;
     }
     if (!settings.providerSettings.deepseek || typeof settings.providerSettings.deepseek !== 'object') {
         settings.providerSettings.deepseek = { ...DEFAULT_PROVIDER_SETTINGS.deepseek };
@@ -137,15 +149,19 @@ function loadSettings() {
             settings.providerSettings.deepseek[k] = v;
         }
     }
-    if (!settings.providerSettings.chutes || typeof settings.providerSettings.chutes !== 'object') {
-        settings.providerSettings.chutes = { ...DEFAULT_PROVIDER_SETTINGS.chutes };
+    migrateLegacyChutesQuota(settings);
+    if (!settings.providerQuotas || typeof settings.providerQuotas !== 'object') {
+        settings.providerQuotas = {};
     }
-    for (const [k, v] of Object.entries(DEFAULT_PROVIDER_SETTINGS.chutes)) {
-        if (settings.providerSettings.chutes[k] === undefined) {
-            settings.providerSettings.chutes[k] = v;
-        }
+    if (!settings.providerQuotaState || typeof settings.providerQuotaState !== 'object') {
+        settings.providerQuotaState = {};
     }
-    settings.chutesQuota = sanitizeChutesQuotaState(settings.chutesQuota);
+    for (const [src, qCfg] of Object.entries(settings.providerQuotas)) {
+        settings.providerQuotas[src] = sanitizeProviderQuotaConfig(qCfg);
+    }
+    for (const [src, qState] of Object.entries(settings.providerQuotaState)) {
+        settings.providerQuotaState[src] = sanitizeProviderQuotaState(qState, settings.providerQuotas[src]);
+    }
     if (settings.lastNotifiedExceptionKey === undefined) {
         settings.lastNotifiedExceptionKey = null;
     }
@@ -164,6 +180,7 @@ function loadSettings() {
     usageRuntime = deserializeUsage(settings.usage);
     if (!usageRuntime.session.startTime) {
         usageRuntime.session.startTime = new Date().toISOString();
+        persistUsage();
     }
 
     return settings;
@@ -180,6 +197,11 @@ function getDayKey(date = new Date()) {
     const month = String(date.getMonth() + 1).padStart(2, '0');
     const day = String(date.getDate()).padStart(2, '0');
     return `${year}-${month}-${day}`;
+}
+
+function getHourKey(date = new Date()) {
+    const hour = String(date.getHours()).padStart(2, '0');
+    return `${getDayKey(date)}T${hour}`;
 }
 
 function getWeekKey(date = new Date()) {
@@ -373,6 +395,12 @@ function setManualModelPrice(modelKey, { in: priceIn, cacheRead, out: priceOut }
             peakCacheRead: existing.peakCacheRead,
             peakOut: existing.peakOut,
         } : {}),
+        ...(existing?.customFlex ? {
+            customFlex: true,
+            flexIn: existing.flexIn,
+            flexCacheRead: existing.flexCacheRead,
+            flexOut: existing.flexOut,
+        } : {}),
     }, 'manual');
     if (entry) {
         settings.modelPrices[modelKey] = entry;
@@ -410,6 +438,61 @@ function setManualPeakPrice(modelKey, { peakIn, peakCacheRead, peakOut }) {
 }
 
 function resetManualPeakPrice(modelKey) {
+    const settings = getSettings();
+    const existing = settings.modelPrices[modelKey];
+    if (!existing) return;
+
+    if (!existing.manualLocked) {
+        delete settings.modelPrices[modelKey];
+    } else {
+        const entry = sanitizePriceEntry({
+            in: existing.in,
+            cacheRead: existing.cacheRead,
+            cacheWrite: existing.cacheWrite,
+            out: existing.out,
+            manualLocked: true,
+            sourceTag: existing.sourceTag || 'manual',
+            updatedAt: new Date().toISOString(),
+        }, 'manual');
+        if (entry) {
+            settings.modelPrices[modelKey] = entry;
+        } else {
+            delete settings.modelPrices[modelKey];
+        }
+    }
+    saveSettings();
+}
+
+function setManualFlexPrice(modelKey, { flexIn, flexCacheRead, flexOut }) {
+    const settings = getSettings();
+    const existing = settings.modelPrices[modelKey];
+    const current = resolveCompositePrice(modelKey, settings);
+    const baseIn = existing?.in ?? current.in ?? 0;
+    const baseCache = existing?.cacheRead ?? current.cacheRead ?? baseIn;
+    const baseOut = existing?.out ?? current.out ?? 0;
+
+    const entry = sanitizePriceEntry({
+        in: baseIn,
+        cacheRead: baseCache,
+        out: baseOut,
+        manualLocked: Boolean(existing?.manualLocked),
+        sourceTag: existing?.sourceTag || 'manual',
+        updatedAt: new Date().toISOString(),
+        customFlex: true,
+        flexIn: flexIn === '' || flexIn === null || flexIn === undefined ? (current.flexIn ?? baseIn) : flexIn,
+        flexCacheRead: flexCacheRead === '' || flexCacheRead === null || flexCacheRead === undefined
+            ? (flexIn === '' || flexIn === null || flexIn === undefined ? (current.flexCacheRead ?? baseCache) : flexIn)
+            : flexCacheRead,
+        flexOut: flexOut === '' || flexOut === null || flexOut === undefined ? (current.flexOut ?? baseOut) : flexOut,
+    }, 'manual');
+
+    if (entry) {
+        settings.modelPrices[modelKey] = entry;
+        saveSettings();
+    }
+}
+
+function resetManualFlexPrice(modelKey) {
     const settings = getSettings();
     const existing = settings.modelPrices[modelKey];
     if (!existing) return;
@@ -476,6 +559,13 @@ function recordUsage(inputTokens, outputTokens, _chatId = null, modelId = null, 
     }
     addBucketUsage(usageRuntime.byDay[dayKey], delta);
 
+    const hourKey = getHourKey(now);
+    if (!usageRuntime.byHour) usageRuntime.byHour = {};
+    if (!usageRuntime.byHour[hourKey]) {
+        usageRuntime.byHour[hourKey] = createEmptyBucket({ models: {} });
+    }
+    addBucketUsage(usageRuntime.byHour[hourKey], delta);
+
     if (compositeKey) {
         if (!usageRuntime.session.models) usageRuntime.session.models = {};
         if (!usageRuntime.session.models[compositeKey]) {
@@ -489,26 +579,35 @@ function recordUsage(inputTokens, outputTokens, _chatId = null, modelId = null, 
         }
         addBucketUsage(usageRuntime.byDay[dayKey].models[compositeKey], delta);
 
+        if (!usageRuntime.byHour[hourKey].models) usageRuntime.byHour[hourKey].models = {};
+        if (!usageRuntime.byHour[hourKey].models[compositeKey]) {
+            usageRuntime.byHour[hourKey].models[compositeKey] = createEmptyBucket();
+        }
+        addBucketUsage(usageRuntime.byHour[hourKey].models[compositeKey], delta);
+
         if (!usageRuntime.byModel[compositeKey]) {
             usageRuntime.byModel[compositeKey] = createEmptyBucket();
         }
         addBucketUsage(usageRuntime.byModel[compositeKey], delta);
     }
 
-    if (source === 'chutes') {
+    if (source && source !== 'unknown') {
         const turnBucket = createEmptyBucket();
         addBucketUsage(turnBucket, delta);
         const turnFin = evaluateBucketFinancials(turnBucket, compositeKey, settings);
-        const quotaRes = recordChutesQuotaEvent(settings.chutesQuota, {
+        const providerCfg = settings.providerQuotas?.[source];
+        const quotaRes = recordProviderQuotaEvent(settings.providerQuotaState?.[source], {
+            source,
             costUsd: turnFin.cost,
             now,
-            chutesSettings: settings.providerSettings?.chutes,
+            config: providerCfg,
         });
-        settings.chutesQuota = quotaRes.state;
+        if (!settings.providerQuotaState) settings.providerQuotaState = {};
+        settings.providerQuotaState[source] = quotaRes.state;
         for (const alert of quotaRes.alerts) {
             globalThis.toastr?.warning?.(
                 alert.message,
-                'Token Usage Tracker · Chutes Quota',
+                `Token Usage Tracker · ${alert.providerLabel} Quota`,
                 { timeOut: 7000, preventDuplicates: true },
             );
         }
@@ -567,6 +666,7 @@ function getUsageStats() {
         cacheHitRate: totalIn > 0 ? cachedIn / totalIn : 0,
         tokenizer: tokenizerInfo.tokenizerName,
         byDay: { ...usage.byDay },
+        byHour: { ...(usage.byHour || {}) },
         byModel: { ...usage.byModel },
         byProviderModel: { ...usage.byModel },
     };
@@ -664,7 +764,7 @@ function resetAllUsage() {
     const settings = getSettings();
     usageRuntime = createEmptyRuntime();
     usageRuntime.session.startTime = new Date().toISOString();
-    settings.chutesQuota = createEmptyChutesQuotaState();
+    settings.providerQuotaState = {};
     persistUsage();
     eventSource.emit('tokenUsageUpdated', getUsageStats());
 }
@@ -1089,15 +1189,15 @@ function registerSlashCommands() {
         callback: async () => {
             const stats = getUsageStats();
             const financials = getPeriodFinancials();
-            const hitPct = Math.round(stats.cacheHitRate * 100);
+            const hitStr = formatCacheHitPct(stats.cachedInput, stats.allTime.input || 0);
             return [
                 `Tokenizer: ${stats.tokenizer}`,
-                `Session: ${stats.session.total} tokens (${stats.session.input} in, ${stats.session.output} out)`,
+                `Session: ${stats.session.total} tokens (${stats.session.input} input, ${stats.session.output} output)`,
                 `Today: ${stats.today.total} tokens · $${financials.today.cost.toFixed(4)}`,
                 `This Week: ${stats.thisWeek.total} tokens · $${financials.thisWeek.cost.toFixed(4)}`,
                 `This Month: ${stats.thisMonth.total} tokens · $${financials.thisMonth.cost.toFixed(4)}`,
                 `This Year: ${stats.thisYear.total} tokens · $${financials.thisYear.cost.toFixed(4)}`,
-                `All Time: ${stats.allTime.total} tokens (${hitPct}% cached) · $${financials.allTime.cost.toFixed(4)} (saved $${financials.allTime.cacheSavings.toFixed(4)})`,
+                `All Time: ${stats.allTime.total} tokens (${hitStr} cached) · $${financials.allTime.cost.toFixed(4)} (saved $${financials.allTime.cacheSavings.toFixed(4)})`,
             ].join('\n');
         },
         returns: 'Token usage statistics',
@@ -1159,11 +1259,14 @@ jQuery(async () => {
         ),
         getActiveSourceInfo,
         getDayKey,
+        getHourKey,
         getModelColor,
         setModelColor,
         setManualModelPrice,
         setManualPeakPrice,
         resetManualPeakPrice,
+        setManualFlexPrice,
+        resetManualFlexPrice,
         unlockModelPrice,
         setOption: (key, value) => {
             const settings = getSettings();
@@ -1173,6 +1276,11 @@ jQuery(async () => {
         setDisplayPeriodVisible: (periodKey, visible) => {
             const settings = getSettings();
             settings.display.visiblePeriods[periodKey] = Boolean(visible);
+            saveSettings();
+        },
+        updateDisplaySettings: (patch) => {
+            const settings = getSettings();
+            Object.assign(settings.display, patch);
             saveSettings();
         },
         setProviderGrouping: (source, mode) => {
@@ -1186,7 +1294,33 @@ jQuery(async () => {
             Object.assign(settings.providerSettings[provider], patch);
             saveSettings();
         },
-        getChutesQuotaSnapshot: () => getChutesQuotaSnapshot(getSettings().chutesQuota, new Date()),
+        setSelectedQuotaProvider: (source) => {
+            const settings = getSettings();
+            settings.providerSettings.selectedQuotaProvider = normalizeSource(source);
+            saveSettings();
+        },
+        getProviderQuotaConfig: (source) => {
+            const settings = getSettings();
+            const clean = normalizeSource(source);
+            return sanitizeProviderQuotaConfig(settings.providerQuotas?.[clean] || createDefaultProviderQuotaConfig());
+        },
+        updateProviderQuotaConfig: (source, patch) => {
+            const settings = getSettings();
+            const clean = normalizeSource(source);
+            if (!settings.providerQuotas) settings.providerQuotas = {};
+            const merged = { ...(settings.providerQuotas[clean] || createDefaultProviderQuotaConfig()), ...patch };
+            settings.providerQuotas[clean] = sanitizeProviderQuotaConfig(merged);
+            saveSettings();
+        },
+        getProviderQuotaSnapshot: (source) => {
+            const settings = getSettings();
+            const clean = normalizeSource(source);
+            return getProviderQuotaSnapshot(
+                settings.providerQuotaState?.[clean],
+                settings.providerQuotas?.[clean],
+                new Date(),
+            );
+        },
         updateFloatingPanelState: (patch) => {
             const settings = getSettings();
             Object.assign(settings.floatingPanel, patch);

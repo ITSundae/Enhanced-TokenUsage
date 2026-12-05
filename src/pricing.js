@@ -104,6 +104,7 @@ export function sanitizePriceEntry(entry, fallbackSourceTag = null) {
     const flexIn = Number.parseFloat(entry.flexIn);
     const flexOut = Number.parseFloat(entry.flexOut);
     if (Number.isFinite(flexIn) && flexIn >= 0 && Number.isFinite(flexOut) && flexOut >= 0) {
+        if (entry.customFlex) result.customFlex = true;
         result.flexIn = roundPrice6(flexIn);
         result.flexOut = roundPrice6(flexOut);
         const flexCache = Number.parseFloat(entry.flexCacheRead);
@@ -443,48 +444,83 @@ function resolveBaseCompositePrice(compositeKey, settings = {}) {
 
 /**
  * Resolve pricing for a composite "source::modelId" key, including DeepSeek
- * Peak rates (`peakIn`, `peakCacheRead`, `peakOut`, `customPeak`).
+ * Peak rates (`peakIn`, `peakCacheRead`, `peakOut`, `customPeak`) and OpenRouter
+ * Flex rates (`flexIn`, `flexCacheRead`, `flexOut`, `customFlex`).
  * @param {string} compositeKey
  * @param {object} settings
  */
 export function resolveCompositePrice(compositeKey, settings = {}) {
     const base = resolveBaseCompositePrice(compositeKey, settings);
     const { source } = parseModelKey(compositeKey);
-    if (!base.resolved || source !== 'deepseek') {
+    if (!base.resolved) {
         return base;
     }
 
     const exactManual = settings.modelPrices?.[compositeKey];
-    const pIn = Number.parseFloat(exactManual?.peakIn);
-    const pOut = Number.parseFloat(exactManual?.peakOut);
-    if (exactManual?.customPeak && Number.isFinite(pIn) && pIn >= 0 && Number.isFinite(pOut) && pOut >= 0) {
-        const pCache = Number.parseFloat(exactManual?.peakCacheRead);
+
+    if (source === 'deepseek') {
+        const pIn = Number.parseFloat(exactManual?.peakIn);
+        const pOut = Number.parseFloat(exactManual?.peakOut);
+        if (exactManual?.customPeak && Number.isFinite(pIn) && pIn >= 0 && Number.isFinite(pOut) && pOut >= 0) {
+            const pCache = Number.parseFloat(exactManual?.peakCacheRead);
+            return {
+                ...base,
+                customPeak: true,
+                peakIn: roundPrice6(pIn),
+                peakCacheRead: Number.isFinite(pCache) && pCache >= 0 ? roundPrice6(pCache) : roundPrice6(pIn),
+                peakOut: roundPrice6(pOut),
+            };
+        }
+
+        const baseCache = base.cacheRead ?? base.in;
         return {
             ...base,
-            customPeak: true,
-            peakIn: roundPrice6(pIn),
-            peakCacheRead: Number.isFinite(pCache) && pCache >= 0 ? roundPrice6(pCache) : roundPrice6(pIn),
-            peakOut: roundPrice6(pOut),
+            customPeak: false,
+            peakIn: roundPrice6(base.in * 2),
+            peakCacheRead: roundPrice6(baseCache * 2),
+            peakOut: roundPrice6(base.out * 2),
         };
     }
 
-    const baseCache = base.cacheRead ?? base.in;
-    return {
-        ...base,
-        customPeak: false,
-        peakIn: roundPrice6(base.in * 2),
-        peakCacheRead: roundPrice6(baseCache * 2),
-        peakOut: roundPrice6(base.out * 2),
-    };
+    if (source === 'openrouter') {
+        const fIn = Number.parseFloat(exactManual?.flexIn);
+        const fOut = Number.parseFloat(exactManual?.flexOut);
+        if (exactManual?.customFlex && Number.isFinite(fIn) && fIn >= 0 && Number.isFinite(fOut) && fOut >= 0) {
+            const fCache = Number.parseFloat(exactManual?.flexCacheRead);
+            return {
+                ...base,
+                customFlex: true,
+                flexIn: roundPrice6(fIn),
+                flexCacheRead: Number.isFinite(fCache) && fCache >= 0 ? roundPrice6(fCache) : roundPrice6(fIn),
+                flexOut: roundPrice6(fOut),
+            };
+        }
+
+        const baseCache = base.cacheRead ?? base.in;
+        const autoFlexIn = Number.isFinite(base.flexIn) ? base.flexIn : base.in;
+        const autoFlexOut = Number.isFinite(base.flexOut) ? base.flexOut : base.out;
+        const autoFlexCache = Number.isFinite(base.flexCacheRead)
+            ? base.flexCacheRead
+            : (Number.isFinite(base.flexIn) ? base.flexIn : baseCache);
+
+        return {
+            ...base,
+            customFlex: false,
+            flexIn: roundPrice6(autoFlexIn),
+            flexCacheRead: roundPrice6(autoFlexCache),
+            flexOut: roundPrice6(autoFlexOut),
+        };
+    }
+
+    return base;
 }
 
 /**
- * Evaluate exact cost, API cost vs. estimated cost, and prompt-cache USD savings
- * for any bucket (day/model/aggregate).
+ * Evaluate exact cost, API cost vs. estimated cost, normal vs. peak and
+ * standard vs. flex splits, and prompt-cache USD savings for any bucket.
  * @param {object} bucket
  * @param {string|null} compositeKey
  * @param {object} settings
- * @returns {{ cost: number, apiCost: number, estimatedCost: number, cacheSavings: number, priceInfo: object|null }}
  */
 export function evaluateBucketFinancials(bucket, compositeKey, settings = {}) {
     if (!bucket || typeof bucket !== 'object') {
@@ -496,6 +532,10 @@ export function evaluateBucketFinancials(bucket, compositeKey, settings = {}) {
             peakCost: 0,
             normalTokens: 0,
             peakTokens: 0,
+            standardCost: 0,
+            flexCost: 0,
+            standardTokens: 0,
+            flexTokens: 0,
             cacheSavings: 0,
             priceInfo: null,
         };
@@ -516,9 +556,17 @@ export function evaluateBucketFinancials(bucket, compositeKey, settings = {}) {
     const peakTokens = peakInputTok + peakOutputTok;
     const normalTokens = Math.max(0, totalTokens - peakTokens);
 
+    const flexInputTok = Math.min(totalInput, bucket.flexInput || 0);
+    const flexOutputTok = Math.min(totalOutput, bucket.flexOutput || 0);
+    const flexTokens = flexInputTok + flexOutputTok;
+    const standardTokens = Math.max(0, totalTokens - flexTokens);
+
     if (!hasPrice) {
         const apiPeak = peakTokens > 0 && totalTokens > 0 && apiCost > 0
             ? apiCost * (peakTokens / totalTokens)
+            : 0;
+        const apiFlex = flexTokens > 0 && totalTokens > 0 && apiCost > 0
+            ? apiCost * (flexTokens / totalTokens)
             : 0;
         return {
             cost: apiCost,
@@ -528,6 +576,10 @@ export function evaluateBucketFinancials(bucket, compositeKey, settings = {}) {
             peakCost: apiPeak,
             normalTokens,
             peakTokens,
+            standardCost: Math.max(0, apiCost - apiFlex),
+            flexCost: apiFlex,
+            standardTokens,
+            flexTokens,
             cacheSavings: 0,
             priceInfo,
         };
@@ -548,10 +600,11 @@ export function evaluateBucketFinancials(bucket, compositeKey, settings = {}) {
     let estimatedCost = 0;
     let estNormalCost = 0;
     let estPeakCost = 0;
+    let estStdCost = 0;
+    let estFlexCost = 0;
     let cacheSavings = 0;
 
     if (source === 'deepseek') {
-        // Peak turns use resolved peak rates (2x normal by default, or user customPeak override).
         const pIn = Number.isFinite(priceInfo.peakIn) ? priceInfo.peakIn : baseIn * 2;
         const pCache = Number.isFinite(priceInfo.peakCacheRead) ? priceInfo.peakCacheRead : baseCache * 2;
         const pOut = Number.isFinite(priceInfo.peakOut) ? priceInfo.peakOut : baseOut * 2;
@@ -567,6 +620,7 @@ export function evaluateBucketFinancials(bucket, compositeKey, settings = {}) {
         estNormalCost = (offUncachedRes * baseIn + offCachedRes * baseCache + offOutRes * baseOut) / 1_000_000;
         estPeakCost = (peakUncachedRes * pIn + peakCachedRes * pCache + peakOutRes * pOut) / 1_000_000;
         estimatedCost = estNormalCost + estPeakCost;
+        estStdCost = estimatedCost;
 
         const totalPeakCached = Math.min(totalCached, bucket.peakCachedInput || 0);
         const totalOffCached = Math.max(0, totalCached - totalPeakCached);
@@ -587,6 +641,8 @@ export function evaluateBucketFinancials(bucket, compositeKey, settings = {}) {
         const flexDollars = (flexUncachedRes * priceInfo.flexIn + flexCachedRes * flexCacheRate + flexOutRes * priceInfo.flexOut) / 1_000_000;
         estimatedCost = stdDollars + flexDollars;
         estNormalCost = estimatedCost;
+        estStdCost = stdDollars;
+        estFlexCost = flexDollars;
 
         cacheSavings = (totalCached * Math.max(0, baseIn - baseCache)) / 1_000_000;
     } else {
@@ -597,6 +653,7 @@ export function evaluateBucketFinancials(bucket, compositeKey, settings = {}) {
             residualOutput * baseOut
         ) / 1_000_000;
         estNormalCost = estimatedCost;
+        estStdCost = estimatedCost;
         cacheSavings = (totalCached * Math.max(0, baseIn - baseCache)) / 1_000_000;
     }
 
@@ -604,6 +661,30 @@ export function evaluateBucketFinancials(bucket, compositeKey, settings = {}) {
         ? apiCost * (peakTokens / totalTokens)
         : 0;
     const apiNormalShare = Math.max(0, apiCost - apiPeakShare);
+
+    let apiFlexShare = 0;
+    if (source === 'openrouter' && flexTokens > 0 && totalTokens > 0 && apiCost > 0) {
+        if (standardTokens === 0) {
+            apiFlexShare = apiCost;
+        } else {
+            const fInRate = priceInfo.flexIn ?? baseIn;
+            const fCacheRate = priceInfo.flexCacheRead ?? fInRate;
+            const fOutRate = priceInfo.flexOut ?? baseOut;
+
+            const totFlexCached = Math.min(totalCached, bucket.flexCachedInput || 0);
+            const totFlexUncached = Math.max(0, flexInputTok - totFlexCached);
+            const totStdCached = Math.max(0, totalCached - totFlexCached);
+            const totStdUncached = Math.max(0, (totalInput - flexInputTok) - totStdCached);
+            const totStdOut = Math.max(0, totalOutput - flexOutputTok);
+
+            const theoFlex = totFlexUncached * fInRate + totFlexCached * fCacheRate + flexOutputTok * fOutRate;
+            const theoStd = totStdUncached * baseIn + totStdCached * baseCache + totStdOut * baseOut;
+            apiFlexShare = (theoFlex + theoStd) > 0
+                ? apiCost * (theoFlex / (theoFlex + theoStd))
+                : apiCost * (flexTokens / totalTokens);
+        }
+    }
+    const apiStdShare = Math.max(0, apiCost - apiFlexShare);
 
     return {
         cost: apiCost + estimatedCost,
@@ -613,6 +694,10 @@ export function evaluateBucketFinancials(bucket, compositeKey, settings = {}) {
         peakCost: apiPeakShare + estPeakCost,
         normalTokens,
         peakTokens,
+        standardCost: apiStdShare + estStdCost,
+        flexCost: apiFlexShare + estFlexCost,
+        standardTokens,
+        flexTokens,
         cacheSavings: Math.max(0, cacheSavings),
         priceInfo,
     };

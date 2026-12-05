@@ -326,3 +326,39 @@ test('DeepSeek resolves 2x peak defaults, respects customPeak overrides, and spl
     assert.ok(Math.abs(fin.peakCost - 1.25) < 1e-9);
     assert.ok(Math.abs(fin.cost - 2.0) < 1e-9);
 });
+
+test('OpenRouter resolves customFlex overrides and splits Standard vs Flex tokens and costs', () => {
+    const settings = {
+        modelPrices: {
+            'openrouter::openai/gpt-5.2': {
+                in: 2.0,
+                cacheRead: 0.5,
+                out: 8.0,
+                manualLocked: false,
+                customFlex: true,
+                flexIn: 0.8,
+                flexCacheRead: 0.2,
+                flexOut: 3.2,
+            },
+        },
+    };
+
+    const resolved = resolveCompositePrice('openrouter::openai/gpt-5.2', settings);
+    assert.equal(resolved.customFlex, true);
+    assert.equal(resolved.flexIn, 0.8);
+    assert.equal(resolved.flexCacheRead, 0.2);
+    assert.equal(resolved.flexOut, 3.2);
+
+    const bucket = createEmptyBucket();
+    // Standard turn: 1M uncached in + 1M out => 2M tokens, $2 + $8 = $10.00
+    addBucketUsage(bucket, { input: 1_000_000, cachedInput: 0, output: 1_000_000, isFlex: false });
+    // Flex turn: 1M uncached in + 1M out => 2M tokens, $0.8 + $3.2 = $4.00
+    addBucketUsage(bucket, { input: 1_000_000, cachedInput: 0, output: 1_000_000, isFlex: true });
+
+    const fin = evaluateBucketFinancials(bucket, 'openrouter::openai/gpt-5.2', settings);
+    assert.equal(fin.standardTokens, 2_000_000);
+    assert.equal(fin.flexTokens, 2_000_000);
+    assert.ok(Math.abs(fin.standardCost - 10.0) < 1e-9);
+    assert.ok(Math.abs(fin.flexCost - 4.0) < 1e-9);
+    assert.ok(Math.abs(fin.cost - 14.0) < 1e-9);
+});

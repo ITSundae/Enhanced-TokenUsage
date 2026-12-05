@@ -41,6 +41,7 @@ export function createEmptyRuntime() {
         session: createEmptyBucket({ startTime: null, models: {} }),
         allTime: createEmptyBucket(),
         byDay: {},
+        byHour: {},
         byModel: {},
     };
 }
@@ -298,16 +299,46 @@ export function deserializeUsage(compact) {
         runtime.byModel[modelKey] = rowToBucketV3(row, subs);
     }
 
+    for (const hour of (compact.hours || [])) {
+        if (!hour || typeof hour.h !== 'string') continue;
+        const hourData = createEmptyBucket({
+            input: hour.i || 0,
+            output: hour.o || 0,
+            total: (hour.i || 0) + (hour.o || 0),
+            messageCount: hour.n || 0,
+            cachedInput: hour.ch || 0,
+            models: {},
+        });
+        applyMeta(hourData, hour.m, subs);
+
+        for (const row of (hour.s || [])) {
+            const modelKey = models[row[0]];
+            if (typeof modelKey !== 'string') continue;
+            hourData.models[modelKey] = rowToBucketV3(row, subs);
+        }
+
+        runtime.byHour[hour.h] = hourData;
+    }
+
     return runtime;
+}
+
+function parseHourKeyMs(hourKey) {
+    if (typeof hourKey !== 'string') return NaN;
+    const m = hourKey.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2})$/);
+    if (!m) return NaN;
+    return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), 0, 0, 0).getTime();
 }
 
 /**
  * Compact runtime usage into v3 for settings persistence.
  * @param {object} runtime
+ * @param {{ nowMs?: number }} [opts]
  * @returns {object}
  */
-export function serializeUsage(runtime) {
+export function serializeUsage(runtime, { nowMs = Date.now() } = {}) {
     const byDay = (runtime && runtime.byDay) || {};
+    const byHour = (runtime && runtime.byHour) || {};
     const dayKeys = Object.keys(byDay).sort();
     const modelIndex = new Map();
     const subIndex = new Map();
@@ -347,6 +378,32 @@ export function serializeUsage(runtime) {
         return compact;
     });
 
+    const hourCutoffMs = nowMs - 72 * 60 * 60 * 1000;
+    const hourMaxMs = nowMs + 2 * 60 * 60 * 1000;
+    const keptHourKeys = Object.keys(byHour)
+        .filter((hKey) => {
+            const ts = parseHourKeyMs(hKey);
+            return Number.isFinite(ts) && ts >= hourCutoffMs && ts <= hourMaxMs;
+        })
+        .sort();
+
+    const hours = keptHourKeys.map((hKey) => {
+        const hr = byHour[hKey];
+        const compact = {
+            h: hKey,
+            i: hr.input || 0,
+            o: hr.output || 0,
+            n: hr.messageCount || 0,
+        };
+        if (hr.cachedInput) compact.ch = hr.cachedInput;
+        const hrMeta = serializeMeta(hr, null);
+        if (hrMeta) compact.m = hrMeta;
+
+        compact.s = Object.entries(hr.models || {}).map(([modelKey, modelData]) =>
+            bucketToRowV3(internModel(modelKey), modelData, internSub));
+        return compact;
+    });
+
     const byModelRows = Object.entries((runtime && runtime.byModel) || {})
         .map(([modelKey, bucket]) => bucketToRowV3(internModel(modelKey), bucket, internSub));
 
@@ -358,6 +415,10 @@ export function serializeUsage(runtime) {
         days,
         byModel: byModelRows,
     };
+
+    if (hours.length > 0) {
+        result.hours = hours;
+    }
 
     if (subIndex.size > 0) {
         result.subs = Array.from(subIndex.keys());

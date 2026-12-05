@@ -143,3 +143,37 @@ test('buildUsageCsv emits provider, model, sub-providers, cache hit %, peak/flex
         '2026-12-01,OpenRouter,deepseek/deepseek-v4-pro,DeepInfra:2,1000,250,750,75,200,1200,2,0,2,0.0123,0.0045',
     );
 });
+
+test('v3 serializeUsage and deserializeUsage round-trip byHour buckets and prune hours older than 72h', () => {
+    const runtime = createEmptyRuntime();
+    const now = new Date(2026, 11, 4, 18, 0, 0); // 2026-12-04T18 local
+    const recentKey = '2026-12-04T17';
+    const expiredKey = '2026-11-30T10'; // >72h older
+
+    const hrBucket = createEmptyBucket();
+    addBucketUsage(hrBucket, { input: 4000, cachedInput: 3000, output: 500, isFlex: true });
+    runtime.byHour[recentKey] = createEmptyBucket({
+        input: 4000,
+        cachedInput: 3000,
+        output: 500,
+        total: 4500,
+        messageCount: 1,
+        models: { 'openrouter::openai/gpt-5.2': hrBucket },
+    });
+    runtime.byHour[expiredKey] = createEmptyBucket({
+        input: 999,
+        output: 111,
+        total: 1110,
+        messageCount: 1,
+        models: {},
+    });
+
+    const compact = serializeUsage(runtime, { nowMs: now.getTime() });
+    assert.equal(compact.hours.length, 1);
+    assert.equal(compact.hours[0].h, recentKey);
+
+    const restored = deserializeUsage(compact);
+    assert.ok(restored.byHour[recentKey]);
+    assert.equal(restored.byHour[expiredKey], undefined);
+    assert.equal(restored.byHour[recentKey].models['openrouter::openai/gpt-5.2'].flexInput, 4000);
+});

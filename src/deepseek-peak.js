@@ -9,6 +9,7 @@
  */
 
 import { parseModelKey } from './constants.js';
+import { formatTime } from './date-format.js';
 
 const HOLIDAY_CN_RAW_BASE = 'https://raw.githubusercontent.com/NateScarlet/holiday-cn/master';
 
@@ -134,18 +135,18 @@ export function formatDurationShort(ms) {
 /**
  * Format DeepSeek's two UTC peak windows in the user's local timezone.
  * @param {Date} [refDate]
+ * @param {'12h'|'24h'} [timeFormat='12h']
  * @returns {string}
  */
-export function getLocalPeakScheduleText(refDate = new Date()) {
+export function getLocalPeakScheduleText(refDate = new Date(), timeFormat = '12h') {
     try {
         const y = refDate.getUTCFullYear();
         const m = refDate.getUTCMonth();
         const d = refDate.getUTCDate();
-        const fmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
-        const w1Start = fmt.format(new Date(Date.UTC(y, m, d, 1, 0, 0)));
-        const w1End = fmt.format(new Date(Date.UTC(y, m, d, 4, 0, 0)));
-        const w2Start = fmt.format(new Date(Date.UTC(y, m, d, 6, 0, 0)));
-        const w2End = fmt.format(new Date(Date.UTC(y, m, d, 10, 0, 0)));
+        const w1Start = formatTime(new Date(Date.UTC(y, m, d, 1, 0, 0)), { timeFormat });
+        const w1End = formatTime(new Date(Date.UTC(y, m, d, 4, 0, 0)), { timeFormat });
+        const w2Start = formatTime(new Date(Date.UTC(y, m, d, 6, 0, 0)), { timeFormat });
+        const w2End = formatTime(new Date(Date.UTC(y, m, d, 10, 0, 0)), { timeFormat });
         return `${w1Start}–${w1End} & ${w2Start}–${w2End}`;
     } catch {
         return '01:00–04:00 & 06:00–10:00 UTC';
@@ -312,7 +313,7 @@ export function getDeepSeekPeakStatus(now = new Date(), extraHolidayDates = {}, 
     const utcDateStr = now.toISOString().slice(0, 10);
     const dayCheck = isPeakDayUTC(now, holidaySet);
     const utcMinutes = now.getUTCHours() * 60 + now.getUTCMinutes();
-    const localScheduleText = getLocalPeakScheduleText(now);
+    const localScheduleText = getLocalPeakScheduleText(now, deepseekSettings?.timeFormat || '12h');
     const holidayInfo = dayCheck.reason === 'holiday' ? getChineseHolidayInfo(utcDateStr) : null;
     const promo = isDeepSeekPromoOverrideActive(now, deepseekSettings);
     const wouldBePeakWindow = utcMinutes >= 60 && utcMinutes < 240

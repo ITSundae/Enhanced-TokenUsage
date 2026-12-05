@@ -8,7 +8,7 @@ export const DEFAULT_OPTIONS = {
     openRouterFlex: false,
     peakNotifyMode: 'window', // 'window' | 'every' | 'off'
     chartMetric: 'tokens',    // 'tokens' | 'cost'
-    chartRange: 30,           // 7 | 30 | 90 | 365
+    chartRange: 30,           // 1 (24H) | 7 | 30 | 90 | 365
     wandCostPeriod: '1d',     // '1d' | 'session' | '7d' | '30d' | '365d'
 };
 
@@ -39,17 +39,20 @@ export const DEFAULT_DISPLAY_SETTINGS = {
         alltime: false,
     },
     providerGrouping: {},
+    timeFormat: '12h',          // '12h' | '24h'
+    monthFormat: 'short',       // 'short' | 'long'
+    dateOrder: 'MDY',           // 'MDY' | 'DMY' | 'YMD'
+    showCostTableDates: true,
+    tableWeekday: 'short',      // 'off' | 'short' | 'long'
+    tableDateStyle: 'human',    // 'human' | 'numerical'
+    tableShowYear: false,
 };
 
 export const DEFAULT_PROVIDER_SETTINGS = {
+    selectedQuotaProvider: 'chutes',
     deepseek: {
         disablePeakPricing: false,
         promoEndBy: '',
-    },
-    chutes: {
-        legacySubscriber: false,
-        windowSpendCapUsd: null,
-        dailyRequestCap: null,
     },
 };
 

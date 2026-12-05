@@ -4,7 +4,9 @@ import { DEFAULT_DISPLAY_SETTINGS, PERIOD_DEFS } from '../src/constants.js';
 import {
     computeChartSeriesForData,
     createResetAllCountdown,
+    formatCacheHitPct,
     pickAposematicResetColor,
+    reconcilePeriodTotals,
 } from '../src/ui.js';
 import { addBucketUsage, createEmptyBucket } from '../storage.js';
 
@@ -125,4 +127,82 @@ test('computeChartSeriesForData splits DeepSeek Peak usage into Normal + Peak se
     assert.equal(peakSeg.tokens, 1_000_000);
     assert.ok(Math.abs(normalSeg.cost - 0.75) < 1e-9);
     assert.ok(Math.abs(peakSeg.cost - 0.75) < 1e-9);
+});
+
+test('reconcilePeriodTotals and formatCacheHitPct never falsely display 100% when another model has <100% cache hit', () => {
+    // Reproduces user bug scenario: deepseek-v4-pro at 100% cached + deepseek-flash at 54% cached
+    const v4Pro = createEmptyBucket();
+    addBucketUsage(v4Pro, { input: 300_000, cachedInput: 300_000, output: 2_000 });
+    const flash = createEmptyBucket();
+    addBucketUsage(flash, { input: 1_500, cachedInput: 810, output: 300 }); // 54% hit
+
+    const sessionData = {
+        input: 301_500,
+        cachedInput: 300_810,
+        output: 2_300,
+        messageCount: 2,
+        models: {
+            'deepseek::deepseek-v4-pro': v4Pro,
+            'deepseek::deepseek-flash': flash,
+        },
+    };
+
+    const totals = reconcilePeriodTotals(sessionData);
+    assert.equal(totals.input, 301_500);
+    assert.equal(totals.cached, 300_810);
+    assert.equal(totals.uncached, 690);
+
+    const hitStr = formatCacheHitPct(totals.cached, totals.input);
+    assert.notEqual(hitStr, '100%');
+    assert.equal(hitStr, '99.7%');
+
+    // Exact 100% still displays 100%
+    assert.equal(formatCacheHitPct(300_000, 300_000), '100%');
+    assert.equal(formatCacheHitPct(0, 300_000), '0%');
+});
+
+test('computeChartSeriesForData supports 24H hourly mode and green OpenRouter Flex hatched segments', () => {
+    const orBucket = createEmptyBucket();
+    addBucketUsage(orBucket, { input: 100_000, cachedInput: 50_000, output: 10_000, cost: 0.20, isFlex: false });
+    addBucketUsage(orBucket, { input: 100_000, cachedInput: 50_000, output: 10_000, cost: 0.10, isFlex: true });
+
+    const now = new Date(2026, 11, 4, 18, 30, 0);
+    const getDayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const getHourKey = (d) => `${getDayKey(d)}T${String(d.getHours()).padStart(2, '0')}`;
+
+    const res = computeChartSeriesForData({
+        byDay: {},
+        byHour: {
+            [getHourKey(now)]: {
+                input: 200_000,
+                cachedInput: 100_000,
+                output: 20_000,
+                total: 220_000,
+                messageCount: 2,
+                models: { 'openrouter::openai/gpt-5.2': orBucket },
+            },
+        },
+        rangeDays: 1,
+        settings: { display: { timeFormat: '24h', dateOrder: 'YMD', monthFormat: 'short' } },
+        getDayKey,
+        getHourKey,
+        getModelColor: () => '#6366f1',
+        hiddenModels: new Set(),
+        now,
+    });
+
+    assert.equal(res.isHourly, true);
+    assert.equal(res.points.length, 24);
+    assert.equal(res.hasFlexSegments, true);
+
+    const lastPt = res.points[23];
+    assert.equal(lastPt.displayDate, '18:00');
+    assert.equal(lastPt.segments.length, 2);
+    const stdSeg = lastPt.segments.find(s => !s.isFlexSegment);
+    const flexSeg = lastPt.segments.find(s => s.isFlexSegment);
+    assert.ok(stdSeg);
+    assert.ok(flexSeg);
+    assert.equal(flexSeg.hatchType, 'flex');
+    assert.equal(stdSeg.tokens, 110_000);
+    assert.equal(flexSeg.tokens, 110_000);
 });

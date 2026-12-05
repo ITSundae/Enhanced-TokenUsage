@@ -1,5 +1,5 @@
 /**
- * Mirrored Dashboard UI, SVG Stacked Chart (with DeepSeek Peak Hatching),
+ * Mirrored Dashboard UI, SVG Stacked Chart (24h Hourly + Daily, Peak & Flex Hatching),
  * Configurable Period & Breakdown Tables, Extension Configuration,
  * Collapsible Data Management, Chat Bar Wand Menu Item, and Floating Panel.
  *
@@ -13,10 +13,36 @@ import {
     SOURCE_METADATA,
     parseModelKey,
 } from './constants.js';
+import {
+    formatCostTableWindow,
+    formatDisplayDate,
+    formatHourSlot,
+    formatSyncedTimestamp,
+} from './date-format.js';
 import { getDeepSeekPeakStatus, shouldDisplayDeepSeekBanner } from './deepseek-peak.js';
+import { QUOTA_MILESTONES } from './provider-quota.js';
 import { evaluateBucketFinancials, resolveCompositePrice } from './pricing.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+
+const CORE_QUOTA_PROVIDERS = [
+    'chutes',
+    'deepseek',
+    'openrouter',
+    'openai',
+    'claude',
+    'makersuite',
+    'vertexai',
+    'xai',
+    'mistralai',
+    'groq',
+    'fireworks',
+    'moonshot',
+    'minimax',
+    'nanogpt',
+    'siliconflow',
+    'custom',
+];
 
 function escapeHtml(str) {
     return String(str ?? '')
@@ -54,22 +80,86 @@ export function formatUsdAxis(cost) {
     return `$${val.toFixed(0)}`;
 }
 
+/**
+ * Format prompt cache hit percentage without ever rounding <100% up to 100%
+ * when multiple models/sources have uncached input tokens.
+ * @param {number} cached
+ * @param {number} totalInput
+ * @returns {string}
+ */
+export function formatCacheHitPct(cached, totalInput) {
+    const inp = Math.max(0, Number(totalInput) || 0);
+    const hit = Math.min(inp, Math.max(0, Number(cached) || 0));
+    if (inp <= 0 || hit <= 0) return '0%';
+    if (hit >= inp) return '100%';
+
+    const raw = (hit / inp) * 100;
+    if (raw >= 99.5) {
+        const floored1 = Math.min(99.9, Math.floor(raw * 10) / 10);
+        return `${floored1.toFixed(1)}%`;
+    }
+    if (raw < 0.5) {
+        return '<1%';
+    }
+    return `${Math.round(raw)}%`;
+}
+
+/**
+ * Reconcile top-level period bucket counters against `.models` entries so
+ * multi-source totals and cache hit rates always match tracked model breakdowns.
+ * @param {object} data
+ */
+export function reconcilePeriodTotals(data) {
+    const models = data?.models && typeof data.models === 'object' ? Object.values(data.models) : [];
+    let mInput = 0;
+    let mCached = 0;
+    let mOut = 0;
+    let mReqs = 0;
+
+    for (const b of models) {
+        if (!b || typeof b !== 'object') continue;
+        const inp = Math.max(0, Number(b.input) || 0);
+        const cached = Math.min(inp, Math.max(0, Number(b.cachedInput) || 0));
+        mInput += inp;
+        mCached += cached;
+        mOut += Math.max(0, Number(b.output) || 0);
+        mReqs += Math.max(0, Number(b.messageCount) || 0);
+    }
+
+    const rawInput = Math.max(0, Number(data?.input) || 0);
+    const rawCached = Math.min(rawInput, Math.max(0, Number(data?.cachedInput) || 0));
+    const rawOut = Math.max(0, Number(data?.output) || 0);
+    const rawReqs = Math.max(0, Number(data?.messageCount) || 0);
+
+    if (models.length === 0) {
+        return {
+            input: rawInput,
+            cached: rawCached,
+            uncached: Math.max(0, rawInput - rawCached),
+            output: rawOut,
+            requests: rawReqs,
+        };
+    }
+
+    const unattribInput = Math.max(0, rawInput - mInput);
+    const unattribCached = Math.min(unattribInput, Math.max(0, rawCached - mCached));
+    const totalInput = mInput + unattribInput;
+    const totalCached = Math.min(totalInput, mCached + unattribCached);
+
+    return {
+        input: totalInput,
+        cached: totalCached,
+        uncached: Math.max(0, totalInput - totalCached),
+        output: Math.max(rawOut, mOut),
+        requests: Math.max(rawReqs, mReqs),
+    };
+}
+
 function formatPriceInputValue(val) {
     if (val === null || val === undefined || Number.isNaN(val)) return '';
     const num = Number(val);
     if (!Number.isFinite(num)) return '';
     return String(Math.round(num * 1_000_000) / 1_000_000);
-}
-
-function formatRelativeTime(iso) {
-    if (!iso) return 'Not synced yet';
-    try {
-        const dt = new Date(iso);
-        if (Number.isNaN(dt.getTime())) return 'Not synced yet';
-        return `Synced ${dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-    } catch {
-        return 'Synced';
-    }
 }
 
 function createSvgElement(type, attrs = {}) {
@@ -99,11 +189,6 @@ function computeNiceScale(maxValue, isCurrency) {
 
 // --- Pure Color & Reset Countdown Helpers (exported for unit tests) ---
 
-/**
- * Parse CSS hex (#rgb, #rrggbb, #rrggbbaa) or rgb()/rgba() string into { r, g, b }.
- * @param {string} colorStr
- * @returns {{ r: number, g: number, b: number }|null}
- */
 export function parseCssColorToRgb(colorStr) {
     if (!colorStr || typeof colorStr !== 'string') return null;
     const s = colorStr.trim().toLowerCase();
@@ -162,18 +247,9 @@ function rgbEuclideanDistance(a, b) {
     return Math.sqrt((a.r - b.r) ** 2 + (a.g - b.g) ** 2 + (a.b - b.b) ** 2);
 }
 
-/**
- * Choose an aposematic contrasting danger text color for "Reset All" given the active
- * SillyTavern Main Text color (`--SmartThemeBodyColor`).
- * Returns `#ff4d2e` (aposematic orange-red) for chartreuse/green/blue/neutral text,
- * shifting to `#ffd60a` / `#00f5d4` / `#ff2d95` when Main Text is already red/orange.
- *
- * @param {string} mainTextColorStr
- * @returns {string}
- */
 export function pickAposematicResetColor(mainTextColorStr) {
     const defaultDanger = '#ff4d2e';
-    const dangerRgb = { r: 255, g: 77, b: 46 }; // hue ~9 deg
+    const dangerRgb = { r: 255, g: 77, b: 46 };
     const rgb = parseCssColorToRgb(mainTextColorStr);
     if (!rgb) return defaultDanger;
 
@@ -199,12 +275,6 @@ export function pickAposematicResetColor(mainTextColorStr) {
     return bestHex;
 }
 
-/**
- * State machine for the 3-second countdown confirmation on "Reset All".
- * Enforces that confirm() cannot succeed until `remaining === 0` (`ready === true`).
- *
- * @param {object} [opts]
- */
 export function createResetAllCountdown({
     durationSec = 3,
     setIntervalFn = (...args) => globalThis.setInterval(...args),
@@ -275,29 +345,101 @@ export function createResetAllCountdown({
     };
 }
 
+function defaultHourKey(date) {
+    const y = date.getFullYear();
+    const m = String(date.getMonth() + 1).padStart(2, '0');
+    const d = String(date.getDate()).padStart(2, '0');
+    const h = String(date.getHours()).padStart(2, '0');
+    return `${y}-${m}-${d}T${h}`;
+}
+
 /**
- * Compute daily chart points & segments, splitting DeepSeek usage into
- * Normal (solid) and Peak (hatched) segments in both Tokens and Cost modes.
+ * Compute daily or 24h hourly chart points & segments, splitting:
+ * - DeepSeek Peak usage into solid Normal + amber-hatched Peak segments
+ * - OpenRouter Flex usage into solid Standard + green-hatched Flex segments
  */
 export function computeChartSeriesForData({
     byDay = {},
+    byHour = {},
     rangeDays = 30,
     settings = {},
     getDayKey,
+    getHourKey = defaultHourKey,
     getModelColor,
     hiddenModels = new Set(),
     now = new Date(),
 }) {
+    const isHourly = Number(rangeDays) === 1;
+    const slotCount = isHourly ? 24 : Math.max(1, Number(rangeDays) || 30);
+    const ds = settings.display || {};
+    const timeFormat = ds.timeFormat || '12h';
+    const dateOrder = ds.dateOrder || 'MDY';
+    const monthFormat = ds.monthFormat || 'short';
+
     const points = [];
     const activeModelTotals = new Map();
     let hasPeakSegments = false;
+    let hasFlexSegments = false;
 
-    for (let i = rangeDays - 1; i >= 0; i--) {
-        const date = new Date(now);
-        date.setDate(date.getDate() - i);
-        const dayKey = getDayKey(date);
-        const dayData = byDay[dayKey] || { input: 0, cachedInput: 0, output: 0, total: 0, messageCount: 0, models: {} };
-        const models = dayData.models || {};
+    for (let i = slotCount - 1; i >= 0; i--) {
+        let slotDate;
+        let bucketKey;
+        let rawSlotData;
+        let displayDate;
+        let fullDate;
+
+        if (isHourly) {
+            slotDate = new Date(
+                now.getFullYear(),
+                now.getMonth(),
+                now.getDate(),
+                now.getHours() - i,
+                0,
+                0,
+                0,
+            );
+            bucketKey = getHourKey(slotDate);
+            rawSlotData = byHour[bucketKey];
+            displayDate = formatHourSlot(slotDate, { timeFormat, showRange: false });
+            const dayPart = formatDisplayDate(slotDate, {
+                dateOrder,
+                dateStyle: 'human',
+                monthFormat,
+                weekday: 'short',
+                includeYear: true,
+            });
+            const hourRange = formatHourSlot(slotDate, { timeFormat, showRange: true });
+            fullDate = `${dayPart} · ${hourRange}`;
+        } else {
+            slotDate = new Date(now);
+            slotDate.setDate(slotDate.getDate() - i);
+            bucketKey = getDayKey(slotDate);
+            rawSlotData = byDay[bucketKey];
+            displayDate = formatDisplayDate(slotDate, {
+                dateOrder,
+                dateStyle: 'human',
+                monthFormat,
+                weekday: 'off',
+                includeYear: false,
+            });
+            fullDate = formatDisplayDate(slotDate, {
+                dateOrder,
+                dateStyle: 'human',
+                monthFormat: 'long',
+                weekday: 'long',
+                includeYear: true,
+            });
+        }
+
+        const slotData = rawSlotData || {
+            input: 0,
+            cachedInput: 0,
+            output: 0,
+            total: 0,
+            messageCount: 0,
+            models: {},
+        };
+        const models = slotData.models || {};
 
         let visibleTokens = 0;
         let visibleCost = 0;
@@ -321,7 +463,9 @@ export function computeChartSeriesForData({
                     if (fin.normalTokens > 0 || fin.normalCost > 0) {
                         segments.push({
                             modelKey,
+                            hatchType: null,
                             isPeakSegment: false,
+                            isFlexSegment: false,
                             tokens: fin.normalTokens,
                             cost: fin.normalCost,
                             modelTotalTokens: tokens,
@@ -331,9 +475,37 @@ export function computeChartSeriesForData({
                     }
                     segments.push({
                         modelKey,
+                        hatchType: 'peak',
                         isPeakSegment: true,
+                        isFlexSegment: false,
                         tokens: fin.peakTokens,
                         cost: fin.peakCost,
+                        modelTotalTokens: tokens,
+                        modelTotalCost: fin.cost,
+                        color,
+                    });
+                } else if (parsed.source === 'openrouter' && (fin.flexTokens > 0 || fin.flexCost > 0)) {
+                    hasFlexSegments = true;
+                    if (fin.standardTokens > 0 || fin.standardCost > 0) {
+                        segments.push({
+                            modelKey,
+                            hatchType: null,
+                            isPeakSegment: false,
+                            isFlexSegment: false,
+                            tokens: fin.standardTokens,
+                            cost: fin.standardCost,
+                            modelTotalTokens: tokens,
+                            modelTotalCost: fin.cost,
+                            color,
+                        });
+                    }
+                    segments.push({
+                        modelKey,
+                        hatchType: 'flex',
+                        isPeakSegment: false,
+                        isFlexSegment: true,
+                        tokens: fin.flexTokens,
+                        cost: fin.flexCost,
                         modelTotalTokens: tokens,
                         modelTotalCost: fin.cost,
                         color,
@@ -341,7 +513,9 @@ export function computeChartSeriesForData({
                 } else {
                     segments.push({
                         modelKey,
+                        hatchType: null,
                         isPeakSegment: false,
+                        isFlexSegment: false,
                         tokens,
                         cost: fin.cost,
                         modelTotalTokens: tokens,
@@ -350,25 +524,26 @@ export function computeChartSeriesForData({
                     });
                 }
             }
-        } else if ((dayData.total || 0) > 0) {
-            visibleTokens = dayData.total || 0;
-            visibleCost = Number.isFinite(dayData.cost) ? dayData.cost : 0;
+        } else if ((slotData.total || 0) > 0) {
+            visibleTokens = slotData.total || 0;
+            visibleCost = Number.isFinite(slotData.cost) ? slotData.cost : 0;
         }
 
         points.push({
-            date,
-            dayKey,
-            usage: dayData.total || 0,
-            input: dayData.input || 0,
-            cachedInput: dayData.cachedInput || 0,
-            output: dayData.output || 0,
-            messageCount: dayData.messageCount || 0,
+            date: slotDate,
+            dayKey: bucketKey,
+            isHourly,
+            usage: slotData.total || 0,
+            input: slotData.input || 0,
+            cachedInput: slotData.cachedInput || 0,
+            output: slotData.output || 0,
+            messageCount: slotData.messageCount || 0,
             models,
             visibleTokens,
             visibleCost,
             segments,
-            displayDate: new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(date),
-            fullDate: new Intl.DateTimeFormat('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }).format(date),
+            displayDate,
+            fullDate,
         });
     }
 
@@ -376,7 +551,7 @@ export function computeChartSeriesForData({
         .sort((a, b) => b[1] - a[1])
         .map(([modelKey]) => modelKey);
 
-    return { points, legendModels, hasPeakSegments };
+    return { points, legendModels, hasPeakSegments, hasFlexSegments, isHourly };
 }
 
 // --- Shared Tooltip ---
@@ -419,7 +594,6 @@ function showDayTooltip(dayPoint, controller, hiddenModels) {
 
         const inp = bucket.input || 0;
         const cached = Math.min(inp, bucket.cachedInput || 0);
-        const uncached = Math.max(0, inp - cached);
         const out = bucket.output || 0;
         const total = inp + out;
         const reqs = bucket.messageCount || 0;
@@ -434,7 +608,6 @@ function showDayTooltip(dayPoint, controller, hiddenModels) {
             parsed: parseModelKey(modelKey),
             color: controller.getModelColor(modelKey),
             inp,
-            uncached,
             cached,
             out,
             total,
@@ -444,6 +617,9 @@ function showDayTooltip(dayPoint, controller, hiddenModels) {
             normalCost: fin.normalCost,
             peakCost: fin.peakCost,
             flexRequests: bucket.flexRequests || 0,
+            flexTokens: fin.flexTokens,
+            standardCost: fin.standardCost,
+            flexCost: fin.flexCost,
             subProviders: bucket.subProviders || {},
             cost: fin.cost,
             saved: fin.cacheSavings,
@@ -457,8 +633,7 @@ function showDayTooltip(dayPoint, controller, hiddenModels) {
         visibleRequests = dayPoint.messageCount || 0;
     }
 
-    const visibleUncached = Math.max(0, visibleInput - visibleCached);
-    const hitPct = visibleInput > 0 ? Math.round((visibleCached / visibleInput) * 100) : 0;
+    const hitStr = formatCacheHitPct(visibleCached, visibleInput);
 
     modelRows.sort((a, b) => b.total - a.total);
     const visibleModels = modelRows.slice(0, 8);
@@ -472,12 +647,12 @@ function showDayTooltip(dayPoint, controller, hiddenModels) {
             ? `<div class="tut-tt-subproviders">via ${subEntries.map(([n, v]) => `${escapeHtml(n)} (${v.messageCount || 0})`).join(', ')}</div>`
             : '';
 
-        const rowHit = row.inp > 0 ? Math.round((row.cached / row.inp) * 100) : 0;
-        const tags = [];
-        if (row.flexRequests > 0) tags.push(`${row.flexRequests} flex`);
-        const tagSuffix = tags.length > 0 ? ` · ${tags.join(', ')}` : '';
+        const rowHitStr = formatCacheHitPct(row.cached, row.inp);
         const peakLine = (row.peakCost > 0 || row.peakRequests > 0)
-            ? `<div class="tut-tt-peak-split tut-num">Normal ${formatUsd(row.normalCost)} &middot; Peak ${formatUsd(row.peakCost)} (${row.peakRequests} peak reqs, ${formatCompactNumber(row.peakTokens)} tok)</div>`
+            ? `<div class="tut-tt-peak-split tut-num">Normal ${formatUsd(row.normalCost)} &middot; Peak ${formatUsd(row.peakCost)} (${row.peakRequests} peak requests, ${formatCompactNumber(row.peakTokens)} tokens)</div>`
+            : '';
+        const flexLine = (row.flexCost > 0 || row.flexRequests > 0)
+            ? `<div class="tut-tt-flex-split tut-num">Standard ${formatUsd(row.standardCost)} &middot; Flex ${formatUsd(row.flexCost)} (${row.flexRequests} flex requests, ${formatCompactNumber(row.flexTokens)} tokens)</div>`
             : '';
 
         return `
@@ -490,9 +665,10 @@ function showDayTooltip(dayPoint, controller, hiddenModels) {
                     <span class="tut-num" style="font-weight:600;">${formatUsd(row.cost)}</span>
                 </div>
                 <div class="tut-tt-model-stats tut-num">
-                    ${formatExactNumber(row.uncached)} in · ${formatExactNumber(row.cached)} cached (${rowHit}%) · ${formatExactNumber(row.out)} out · ${formatExactNumber(row.reqs)} reqs${escapeHtml(tagSuffix)}
+                    ${formatExactNumber(row.inp)} input &middot; ${formatExactNumber(row.cached)} cached (${rowHitStr}) &middot; ${formatExactNumber(row.out)} output &middot; ${formatExactNumber(row.reqs)} requests
                 </div>
                 ${peakLine}
+                ${flexLine}
                 ${subText}
             </div>
         `;
@@ -506,19 +682,19 @@ function showDayTooltip(dayPoint, controller, hiddenModels) {
         ${totalSaved > 0.0001 ? `<div class="tut-tt-saved tut-num">Cache saved ${formatUsd(totalSaved)}</div>` : ''}
         <div class="tut-tt-summary">
             <div>
-                <div class="tut-tt-summary-label">Uncached</div>
-                <div class="tut-tt-summary-val tut-num">${formatExactNumber(visibleUncached)}</div>
+                <div class="tut-tt-summary-label">Input (total)</div>
+                <div class="tut-tt-summary-val tut-num">${formatExactNumber(visibleInput)}</div>
             </div>
             <div>
-                <div class="tut-tt-summary-label">Cached (${hitPct}%)</div>
+                <div class="tut-tt-summary-label">Input (cached) (${hitStr})</div>
                 <div class="tut-tt-summary-val tut-num">${formatExactNumber(visibleCached)}</div>
             </div>
             <div>
-                <div class="tut-tt-summary-label">Out</div>
+                <div class="tut-tt-summary-label">Output</div>
                 <div class="tut-tt-summary-val tut-num">${formatExactNumber(visibleOutput)}</div>
             </div>
             <div>
-                <div class="tut-tt-summary-label">Reqs</div>
+                <div class="tut-tt-summary-label">Requests</div>
                 <div class="tut-tt-summary-val tut-num">${formatExactNumber(visibleRequests)}</div>
             </div>
         </div>
@@ -547,13 +723,13 @@ function hideDayTooltip() {
 
 // --- Dashboard Template & Instance Controller ---
 
-function renderStatCardHtml(title, periodKey, { extraHeadHtml = '' } = {}) {
+function renderStatCardHtml(title, periodKey) {
     return `
         <div class="tut-stat-card" data-tut-card="${periodKey}">
             <div class="tut-stat-card-head">
                 <div class="tut-stat-title-wrap">
                     <span class="tut-stat-title">${escapeHtml(title)}</span>
-                    ${extraHeadHtml}
+                    <span class="tut-period-window tut-num" data-tut="${periodKey}-window"></span>
                 </div>
                 <div class="tut-stat-cost-wrap">
                     <span class="tut-stat-saved tut-num" data-tut="${periodKey}-saved" style="display:none;"></span>
@@ -562,20 +738,20 @@ function renderStatCardHtml(title, periodKey, { extraHeadHtml = '' } = {}) {
             </div>
             <div class="tut-stat-metrics">
                 <div class="tut-metric-cell">
-                    <span class="tut-metric-label">Uncached</span>
-                    <span class="tut-metric-val tut-num" data-tut="${periodKey}-uncached">0</span>
+                    <span class="tut-metric-label">Input (total)</span>
+                    <span class="tut-metric-val tut-num" data-tut="${periodKey}-input-total">0</span>
                 </div>
                 <div class="tut-metric-cell">
-                    <span class="tut-metric-label">Cached</span>
+                    <span class="tut-metric-label">Input (cached)</span>
                     <span class="tut-metric-val tut-num" data-tut="${periodKey}-cached">0</span>
                     <span class="tut-metric-sub tut-num" data-tut="${periodKey}-hitrate">0% hit</span>
                 </div>
                 <div class="tut-metric-cell">
-                    <span class="tut-metric-label">Out</span>
+                    <span class="tut-metric-label">Output</span>
                     <span class="tut-metric-val tut-num" data-tut="${periodKey}-out">0</span>
                 </div>
                 <div class="tut-metric-cell">
-                    <span class="tut-metric-label">Reqs</span>
+                    <span class="tut-metric-label">Requests</span>
                     <span class="tut-metric-val tut-num" data-tut="${periodKey}-reqs">0</span>
                 </div>
             </div>
@@ -585,11 +761,7 @@ function renderStatCardHtml(title, periodKey, { extraHeadHtml = '' } = {}) {
 }
 
 function buildDashboardMarkup() {
-    const periodCardsHtml = PERIOD_DEFS.map(def => renderStatCardHtml(
-        def.key === 'session' ? 'Session' : def.label,
-        def.key,
-        def.key === 'session' ? { extraHeadHtml: '<span class="tut-session-since" data-tut="session-since"></span>' } : {},
-    )).join('');
+    const periodCardsHtml = PERIOD_DEFS.map(def => renderStatCardHtml(def.label, def.key)).join('');
 
     const periodToggleHtml = PERIOD_DEFS.map(def => `
         <label class="tut-period-chip">
@@ -597,6 +769,10 @@ function buildDashboardMarkup() {
             <span>${escapeHtml(def.label)}</span>
         </label>
     `).join('');
+
+    const milestoneOptionsHtml = QUOTA_MILESTONES.map(m =>
+        `<option value="${m}">${m}%</option>`,
+    ).join('');
 
     return `
         <div class="tut-root">
@@ -614,6 +790,7 @@ function buildDashboardMarkup() {
                         <span class="tut-chart-summary tut-num" data-tut="chart-summary"></span>
                     </div>
                     <div class="tut-segmented" role="group" aria-label="Chart Date Range">
+                        <button type="button" class="tut-seg-btn" data-tut-range="1">24H</button>
                         <button type="button" class="tut-seg-btn" data-tut-range="7">7D</button>
                         <button type="button" class="tut-seg-btn" data-tut-range="30">30D</button>
                         <button type="button" class="tut-seg-btn" data-tut-range="90">90D</button>
@@ -650,12 +827,75 @@ function buildDashboardMarkup() {
                             </div>
 
                             <div class="tut-config-block">
+                                <div class="tut-field-subtitle">Date &amp; Time Formatting</div>
+                                <div class="tut-format-grid">
+                                    <div class="tut-mini-select">
+                                        <label>Time Format</label>
+                                        <select data-tut="disp-time-format">
+                                            <option value="12h">12-hour (AM/PM)</option>
+                                            <option value="24h">24-hour</option>
+                                        </select>
+                                    </div>
+                                    <div class="tut-mini-select">
+                                        <label>Month Name</label>
+                                        <select data-tut="disp-month-format">
+                                            <option value="short">Trimmed (Jan, Feb)</option>
+                                            <option value="long">Full (January, February)</option>
+                                        </select>
+                                    </div>
+                                    <div class="tut-mini-select">
+                                        <label>Date Order</label>
+                                        <select data-tut="disp-date-order">
+                                            <option value="MDY">M/D/Y</option>
+                                            <option value="DMY">D/M/Y</option>
+                                            <option value="YMD">Y/M/D</option>
+                                        </select>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="tut-config-block">
+                                <div class="tut-field-subtitle">Cost Table Date Windows</div>
+                                <label class="tut-option-check">
+                                    <input type="checkbox" data-tut="disp-show-table-dates">
+                                    <span class="tut-check-content">
+                                        <span class="tut-check-title">Display date windows on Cost Tables</span>
+                                        <span class="tut-control-desc">Shows the active calendar date or range alongside Today, This Week, This Month, This Year, and All Time.</span>
+                                    </span>
+                                </label>
+                                <div class="tut-format-grid" data-tut="disp-table-date-options">
+                                    <div class="tut-mini-select">
+                                        <label>Day of Week</label>
+                                        <select data-tut="disp-table-weekday">
+                                            <option value="off">Off</option>
+                                            <option value="short">Trimmed (Fri)</option>
+                                            <option value="long">Full (Friday)</option>
+                                        </select>
+                                    </div>
+                                    <div class="tut-mini-select">
+                                        <label>Date Style</label>
+                                        <select data-tut="disp-table-style">
+                                            <option value="human">Human-readable</option>
+                                            <option value="numerical">Numerical</option>
+                                        </select>
+                                    </div>
+                                    <div class="tut-mini-select">
+                                        <label>Year</label>
+                                        <select data-tut="disp-table-year">
+                                            <option value="hide">Omit Year</option>
+                                            <option value="show">Include Year</option>
+                                        </select>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="tut-config-block">
                                 <div class="tut-field-subtitle">Breakdown Grouping by Provider</div>
                                 <div class="tut-grouping-list" data-tut="provider-grouping-list"></div>
                             </div>
 
                             <div class="tut-select-group">
-                                <label class="tut-peak-alert-label"><b>Chat Bar Cost View</b></label>
+                                <label class="tut-peak-alert-label">Chat Bar Cost View</label>
                                 <select data-tut="wand-period-select" title="Select whether the Chat Bar Extensions menu badge displays Current Session or a selected time period">
                                     <option value="1d">Current day (Today)</option>
                                     <option value="session">Current session</option>
@@ -670,10 +910,82 @@ function buildDashboardMarkup() {
                         <div class="tut-config-section">
                             <div class="tut-section-title">Provider Settings</div>
 
+                            <!-- Generic Provider Spend & Request Quotas (Top of Provider Settings) -->
+                            <div class="tut-provider-subcard">
+                                <div class="tut-provider-subhead">Spend &amp; Request Quotas</div>
+                                <div class="tut-control-desc">
+                                    Configure optional spend or request limits for any API provider, with progressive alerts as usage approaches your cap.
+                                </div>
+
+                                <div class="tut-quota-top-grid">
+                                    <div class="tut-mini-select">
+                                        <label>Provider</label>
+                                        <select data-tut="quota-provider-select"></select>
+                                    </div>
+                                    <div class="tut-mini-select">
+                                        <label>Alert Starting Point</label>
+                                        <select data-tut="quota-alert-start" title="Alerts progressively at each milestone (50% -> 75% -> 90% -> 95% -> 100%) from this starting threshold">
+                                            ${milestoneOptionsHtml}
+                                        </select>
+                                    </div>
+                                </div>
+
+                                <label class="tut-option-check">
+                                    <input type="checkbox" data-tut="quota-enabled">
+                                    <span class="tut-check-content">
+                                        <span class="tut-check-title" data-tut="quota-enable-label">Enable quota &amp; request alerts</span>
+                                    </span>
+                                </label>
+
+                                <div class="tut-quota-fields" data-tut="quota-fields" style="display:none;">
+                                    <div class="tut-quota-limit-block">
+                                        <div class="tut-quota-limit-title">Spend Quota ($USD)</div>
+                                        <div class="tut-quota-row">
+                                            <div class="tut-price-input-box">
+                                                <span class="tut-price-prefix" aria-hidden="true">$</span>
+                                                <input type="number" data-tut="quota-spend-limit" step="any" min="0" placeholder="Not set">
+                                            </div>
+                                            <select data-tut="quota-spend-mode" class="tut-quota-mode-select">
+                                                <option value="rolling-hours">Rolling Hours</option>
+                                                <option value="rolling-days">Rolling Days</option>
+                                                <option value="daily-utc">Daily (00:00 UTC)</option>
+                                                <option value="daily-local">Daily (Local)</option>
+                                            </select>
+                                            <div class="tut-price-input-box tut-quota-dur-box" data-tut="quota-spend-dur-wrap">
+                                                <input type="number" data-tut="quota-spend-val" step="any" min="0.5" placeholder="Window">
+                                                <span class="tut-price-suffix" data-tut="quota-spend-unit">hours</span>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div class="tut-quota-limit-block">
+                                        <div class="tut-quota-limit-title">Request Limit</div>
+                                        <div class="tut-quota-row">
+                                            <div class="tut-price-input-box">
+                                                <input type="number" data-tut="quota-req-limit" step="1" min="0" placeholder="Not set">
+                                                <span class="tut-price-suffix" aria-hidden="true">requests</span>
+                                            </div>
+                                            <select data-tut="quota-req-mode" class="tut-quota-mode-select">
+                                                <option value="daily-utc">Daily (00:00 UTC)</option>
+                                                <option value="daily-local">Daily (Local)</option>
+                                                <option value="rolling-hours">Rolling Hours</option>
+                                                <option value="rolling-days">Rolling Days</option>
+                                            </select>
+                                            <div class="tut-price-input-box tut-quota-dur-box" data-tut="quota-req-dur-wrap">
+                                                <input type="number" data-tut="quota-req-val" step="any" min="0.5" placeholder="Window">
+                                                <span class="tut-price-suffix" data-tut="quota-req-unit">hours</span>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div class="tut-quota-status tut-num" data-tut="quota-live-status"></div>
+                                </div>
+                            </div>
+
                             <div class="tut-provider-subcard">
                                 <div class="tut-provider-subhead">DeepSeek</div>
                                 <div class="tut-select-group">
-                                    <label class="tut-peak-alert-label"><b>Peak Alert</b></label>
+                                    <label class="tut-peak-alert-label">Peak Alert</label>
                                     <select data-tut="peak-notify-select" title="Alert when sending DeepSeek API requests during 2x Peak Surcharge hours">
                                         <option value="window">Once per peak window</option>
                                         <option value="every">Every message during peak</option>
@@ -702,48 +1014,18 @@ function buildDashboardMarkup() {
                                     <input type="checkbox" data-tut="opt-openrouter-flex">
                                     <span class="tut-check-content">
                                         <span class="tut-check-title">Prefer OpenRouter Flex pricing (<code>:floor</code>)</span>
-                                        <span class="tut-control-desc">Automatically routes OpenRouter requests via <code>:floor</code> (admits lower-cost Flex endpoints with standard fallback) and tracks Flex rates.</span>
+                                        <span class="tut-control-desc">Automatically routes OpenRouter requests via <code>:floor</code> (admits lower-cost Flex endpoints with standard fallback) and reveals editable Flex Pricing rows under Model Colors &amp; Pricing.</span>
                                     </span>
                                 </label>
-                            </div>
-
-                            <div class="tut-provider-subcard">
-                                <div class="tut-provider-subhead">Chutes</div>
-                                <label class="tut-option-check">
-                                    <input type="checkbox" data-tut="opt-chutes-legacy">
-                                    <span class="tut-check-content">
-                                        <span class="tut-check-title">Legacy Subscriber Account</span>
-                                        <span class="tut-control-desc">Keep PAYG equivalent USD cost totals while alerting at 80% and 100% of your rolling 4-hour spend window or daily 00:00 UTC request quota.</span>
-                                    </span>
-                                </label>
-                                <div class="tut-chutes-legacy-fields" data-tut="chutes-legacy-fields" style="display:none;">
-                                    <div class="tut-config-inputs">
-                                        <div class="tut-price-field">
-                                            <label>4h Spend Window ($USD)</label>
-                                            <div class="tut-price-input-box">
-                                                <span class="tut-price-prefix" aria-hidden="true">$</span>
-                                                <input type="number" data-tut="opt-chutes-spend-cap" step="any" min="0" placeholder="Not set">
-                                            </div>
-                                        </div>
-                                        <div class="tut-price-field">
-                                            <label>Daily Request Quota (UTC)</label>
-                                            <div class="tut-price-input-box">
-                                                <input type="number" data-tut="opt-chutes-req-cap" step="1" min="0" placeholder="Not set">
-                                                <span class="tut-price-suffix" aria-hidden="true">reqs/day</span>
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <div class="tut-quota-status tut-num" data-tut="chutes-quota-status"></div>
-                                </div>
                             </div>
                         </div>
 
                         <!-- Model Colors & Pricing -->
                         <div class="tut-config-section">
                             <div class="tut-pricing-header-row">
-                                <span class="tut-section-title">Model Colors &amp; Pricing ($USD/1m tokens)</span>
+                                <span class="tut-section-title tut-section-title-inline">Model Colors &amp; Pricing</span>
                                 <div class="tut-sync-wrap">
-                                    <span class="tut-sync-meta" data-tut="sync-meta">Not synced yet</span>
+                                    <span class="tut-sync-meta tut-num" data-tut="sync-meta">(Synced: Never)</span>
                                     <button type="button" class="menu_button tut-btn tut-btn-sm" data-tut="refresh-pricing" title="Attempt to fetch current model pricing from public catalogs">
                                         <i class="fa-solid fa-arrows-rotate" data-tut="refresh-icon"></i>
                                         <span data-tut="refresh-label">Refresh Pricing</span>
@@ -832,16 +1114,18 @@ export function mountExtensionUI(controller) {
         const settings = controller.getSettings();
         return computeChartSeriesForData({
             byDay: stats.byDay || {},
+            byHour: stats.byHour || {},
             rangeDays,
             settings,
             getDayKey: controller.getDayKey,
+            getHourKey: controller.getHourKey,
             getModelColor: controller.getModelColor,
             hiddenModels,
             now: new Date(),
         });
     }
 
-    function renderPeriodBreakdownHtml(data, settings, periodCost) {
+    function renderPeriodBreakdownHtml(data, settings) {
         const models = data?.models || {};
         const entries = Object.entries(models).filter(([, b]) =>
             b && ((b.input || 0) > 0 || (b.output || 0) > 0 || (b.messageCount || 0) > 0),
@@ -850,28 +1134,14 @@ export function mountExtensionUI(controller) {
 
         const groupingMap = settings.display?.providerGrouping || {};
         const rowFinList = [];
-        let totalPeakReqs = 0;
-        let totalPeakTokens = 0;
-        let totalPeakCost = 0;
-        let totalNormalReqs = 0;
-        let totalNormalTokens = 0;
-        let totalNormalCost = 0;
 
         for (const [modelKey, bucket] of entries) {
             const parsed = parseModelKey(modelKey);
             const fin = evaluateBucketFinancials(bucket, modelKey, settings);
             const reqs = bucket.messageCount || 0;
             const peakReqs = Math.min(reqs, bucket.peakRequests || 0);
-            const normalReqs = Math.max(0, reqs - peakReqs);
-
-            totalPeakReqs += peakReqs;
-            totalPeakTokens += fin.peakTokens;
-            totalPeakCost += fin.peakCost;
-            totalNormalReqs += normalReqs;
-            totalNormalTokens += fin.normalTokens;
-            totalNormalCost += fin.normalCost;
-
-            rowFinList.push({ modelKey, parsed, bucket, fin, reqs, peakReqs });
+            const flexReqs = Math.min(reqs, bucket.flexRequests || 0);
+            rowFinList.push({ modelKey, parsed, bucket, fin, reqs, peakReqs, flexReqs });
         }
 
         const displayRows = [];
@@ -897,6 +1167,9 @@ export function mountExtensionUI(controller) {
                         peakReqs: 0,
                         peakTokens: 0,
                         peakCost: 0,
+                        flexReqs: 0,
+                        flexTokens: 0,
+                        flexCost: 0,
                     };
                     providerRollups.set(item.parsed.source, agg);
                     displayRows.push(agg);
@@ -912,6 +1185,9 @@ export function mountExtensionUI(controller) {
                 agg.peakReqs += item.peakReqs;
                 agg.peakTokens += item.fin.peakTokens;
                 agg.peakCost += item.fin.peakCost;
+                agg.flexReqs += item.flexReqs;
+                agg.flexTokens += item.fin.flexTokens;
+                agg.flexCost += item.fin.flexCost;
             } else {
                 const inp = item.bucket.input || 0;
                 const cached = Math.min(inp, item.bucket.cachedInput || 0);
@@ -929,34 +1205,25 @@ export function mountExtensionUI(controller) {
                     peakReqs: item.peakReqs,
                     peakTokens: item.fin.peakTokens,
                     peakCost: item.fin.peakCost,
+                    flexReqs: item.flexReqs,
+                    flexTokens: item.fin.flexTokens,
+                    flexCost: item.fin.flexCost,
                 });
             }
         }
 
         displayRows.sort((a, b) => (b.cost - a.cost) || ((b.input + b.output) - (a.input + a.output)));
 
-        let peakSummaryHtml = '';
-        if (totalPeakReqs > 0 || totalPeakTokens > 0 || (periodCost?.peakCost || 0) > 0) {
-            peakSummaryHtml = `
-                <div class="tut-peak-breakdown-bar tut-num">
-                    <span class="tut-peak-split-item is-normal">
-                        Normal: <b>${formatCompactNumber(totalNormalTokens)}</b> tok &middot; ${totalNormalReqs} reqs &middot; <b>${formatUsd(totalNormalCost)}</b>
-                    </span>
-                    <span class="tut-peak-split-item is-peak">
-                        Peak (2&times;): <b>${formatCompactNumber(totalPeakTokens)}</b> tok &middot; ${totalPeakReqs} reqs &middot; <b>${formatUsd(totalPeakCost)}</b>
-                    </span>
-                </div>
-            `;
-        }
-
         const rowsHtml = displayRows.map((r) => {
-            const uncached = Math.max(0, r.input - r.cached);
-            const hitPct = r.input > 0 ? Math.round((r.cached / r.input) * 100) : 0;
+            const hitStr = formatCacheHitPct(r.cached, r.input);
             const titleHtml = r.type === 'provider'
                 ? `<span class="tut-source-badge">${escapeHtml(r.label)}</span><span class="tut-bd-model-name">${r.modelCount} ${r.modelCount === 1 ? 'model' : 'models'}</span>`
                 : `<span class="tut-source-badge">${escapeHtml(r.sourceLabel)}</span><span class="tut-bd-model-name" title="${escapeHtml(r.modelId)}">${escapeHtml(r.modelId)}</span>`;
             const peakSub = (r.peakReqs > 0 || r.peakTokens > 0)
-                ? `<div class="tut-bd-peak-sub tut-num">Peak surcharge: ${r.peakReqs} reqs &middot; ${formatCompactNumber(r.peakTokens)} tok &middot; ${formatUsd(r.peakCost)}</div>`
+                ? `<div class="tut-bd-peak-sub tut-num">Peak surcharge: ${r.peakReqs} requests &middot; ${formatCompactNumber(r.peakTokens)} tokens &middot; ${formatUsd(r.peakCost)}</div>`
+                : '';
+            const flexSub = (r.flexReqs > 0 || r.flexTokens > 0)
+                ? `<div class="tut-bd-flex-sub tut-num">Flex (:floor): ${r.flexReqs} requests &middot; ${formatCompactNumber(r.flexTokens)} tokens &middot; ${formatUsd(r.flexCost)}</div>`
                 : '';
 
             return `
@@ -969,19 +1236,21 @@ export function mountExtensionUI(controller) {
                         <span class="tut-bd-cost tut-num">${formatUsd(r.cost)}</span>
                     </div>
                     <div class="tut-bd-stats tut-num">
-                        ${formatCompactNumber(uncached)} in &middot; ${formatCompactNumber(r.cached)} cached (${hitPct}%) &middot; ${formatCompactNumber(r.output)} out &middot; ${r.reqs} reqs
+                        ${formatCompactNumber(r.input)} input &middot; ${formatCompactNumber(r.cached)} cached (${hitStr}) &middot; ${formatCompactNumber(r.output)} output &middot; ${r.reqs} requests
                     </div>
                     ${peakSub}
+                    ${flexSub}
                 </div>
             `;
         }).join('');
 
-        return `${peakSummaryHtml}<div class="tut-bd-list">${rowsHtml}</div>`;
+        return `<div class="tut-bd-list">${rowsHtml}</div>`;
     }
 
     function updateStatCards(root, stats, costs) {
         const settings = controller.getSettings();
         const visiblePeriods = settings.display?.visiblePeriods || DEFAULT_DISPLAY_SETTINGS.visiblePeriods;
+        const now = new Date();
         let visibleCount = 0;
 
         for (const def of PERIOD_DEFS) {
@@ -995,14 +1264,11 @@ export function mountExtensionUI(controller) {
 
             const data = stats[def.statsKey] || {};
             const fin = costs[def.finKey] || { cost: 0, normalCost: 0, peakCost: 0, cacheSavings: 0 };
-            const inp = data.input || 0;
-            const cached = Math.min(inp, data.cachedInput || 0);
-            const uncached = Math.max(0, inp - cached);
-            const out = data.output || 0;
-            const reqs = data.messageCount || 0;
-            const hitPct = inp > 0 ? Math.round((cached / inp) * 100) : 0;
+            const reconciled = reconcilePeriodTotals(data);
+            const hitStr = formatCacheHitPct(reconciled.cached, reconciled.input);
 
-            const uncachedEl = q(root, `${def.key}-uncached`);
+            const windowEl = q(root, `${def.key}-window`);
+            const inputTotalEl = q(root, `${def.key}-input-total`);
             const cachedEl = q(root, `${def.key}-cached`);
             const hitEl = q(root, `${def.key}-hitrate`);
             const outEl = q(root, `${def.key}-out`);
@@ -1011,24 +1277,32 @@ export function mountExtensionUI(controller) {
             const savedEl = q(root, `${def.key}-saved`);
             const bdEl = q(root, `${def.key}-breakdown`);
 
-            if (uncachedEl) {
-                uncachedEl.textContent = formatCompactNumber(uncached);
-                uncachedEl.title = `${formatExactNumber(uncached)} uncached input tokens (${formatExactNumber(inp)} total in)`;
+            if (windowEl) {
+                windowEl.textContent = formatCostTableWindow(def.key, {
+                    now,
+                    sessionStartTime: stats.session?.startTime,
+                    byDay: stats.byDay,
+                    displaySettings: settings.display,
+                });
+            }
+            if (inputTotalEl) {
+                inputTotalEl.textContent = formatCompactNumber(reconciled.input);
+                inputTotalEl.title = `${formatExactNumber(reconciled.input)} total input tokens (${formatExactNumber(reconciled.uncached)} uncached + ${formatExactNumber(reconciled.cached)} cached)`;
             }
             if (cachedEl) {
-                cachedEl.textContent = formatCompactNumber(cached);
-                cachedEl.title = `${formatExactNumber(cached)} cached input tokens`;
+                cachedEl.textContent = formatCompactNumber(reconciled.cached);
+                cachedEl.title = `${formatExactNumber(reconciled.cached)} cached input tokens`;
             }
             if (hitEl) {
-                hitEl.textContent = `${hitPct}% hit`;
+                hitEl.textContent = `${hitStr} hit`;
             }
             if (outEl) {
-                outEl.textContent = formatCompactNumber(out);
-                outEl.title = `${formatExactNumber(out)} output tokens`;
+                outEl.textContent = formatCompactNumber(reconciled.output);
+                outEl.title = `${formatExactNumber(reconciled.output)} output tokens`;
             }
             if (reqsEl) {
-                reqsEl.textContent = formatCompactNumber(reqs);
-                reqsEl.title = `${formatExactNumber(reqs)} requests`;
+                reqsEl.textContent = formatCompactNumber(reconciled.requests);
+                reqsEl.title = `${formatExactNumber(reconciled.requests)} requests`;
             }
             if (costEl) {
                 costEl.textContent = formatUsd(fin.cost);
@@ -1044,7 +1318,7 @@ export function mountExtensionUI(controller) {
                 }
             }
             if (bdEl) {
-                const bdHtml = renderPeriodBreakdownHtml(data, settings, fin);
+                const bdHtml = renderPeriodBreakdownHtml(data, settings);
                 if (bdHtml) {
                     bdEl.style.display = 'flex';
                     bdEl.innerHTML = bdHtml;
@@ -1058,19 +1332,6 @@ export function mountExtensionUI(controller) {
         const emptyHint = q(root, 'periods-empty-hint');
         if (emptyHint) {
             emptyHint.style.display = visibleCount === 0 ? 'block' : 'none';
-        }
-
-        const sinceEl = q(root, 'session-since');
-        if (sinceEl) {
-            const startIso = stats.session?.startTime;
-            if (startIso) {
-                const dt = new Date(startIso);
-                sinceEl.textContent = Number.isNaN(dt.getTime())
-                    ? ''
-                    : `Since ${dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-            } else {
-                sinceEl.textContent = '';
-            }
         }
     }
 
@@ -1087,7 +1348,10 @@ export function mountExtensionUI(controller) {
         }
 
         const settings = controller.getSettings();
-        const peak = getDeepSeekPeakStatus(new Date(), settings.holidayCache, settings.providerSettings?.deepseek);
+        const peak = getDeepSeekPeakStatus(new Date(), settings.holidayCache, {
+            ...(settings.providerSettings?.deepseek || {}),
+            timeFormat: settings.display?.timeFormat || '12h',
+        });
         const isException = peak.promoActive || peak.reason === 'holiday';
 
         banner.style.display = 'flex';
@@ -1141,7 +1405,7 @@ export function mountExtensionUI(controller) {
             btn.classList.toggle('active', Number(btn.getAttribute('data-tut-range')) === range);
         });
 
-        const { points, legendModels, hasPeakSegments } = computeChartSeries(range);
+        const { points, legendModels, hasPeakSegments, hasFlexSegments, isHourly } = computeChartSeries(range);
 
         let rangeTokens = 0;
         let rangeCost = 0;
@@ -1150,7 +1414,8 @@ export function mountExtensionUI(controller) {
             rangeCost += p.visibleCost;
         }
         if (summaryEl) {
-            summaryEl.textContent = `${range}D: ${formatCompactNumber(rangeTokens)} · ${formatUsd(rangeCost)}`;
+            const rangePrefix = isHourly ? '24H' : `${range}D`;
+            summaryEl.textContent = `${rangePrefix}: ${formatCompactNumber(rangeTokens)} · ${formatUsd(rangeCost)}`;
         }
 
         if (legendEl) {
@@ -1172,9 +1437,12 @@ export function mountExtensionUI(controller) {
                     `;
                 }).join('');
                 const peakKeyHtml = hasPeakSegments
-                    ? '<span class="tut-legend-peak-note" title="Hatched top segment represents DeepSeek Peak (2x) usage"><span class="tut-legend-hatch-swatch"></span>Peak (2&times;)</span>'
+                    ? '<span class="tut-legend-peak-note" title="Amber hatched segment represents DeepSeek Peak (2x) usage"><span class="tut-legend-hatch-swatch"></span>Peak (2&times;)</span>'
                     : '';
-                legendEl.innerHTML = pillsHtml + peakKeyHtml;
+                const flexKeyHtml = hasFlexSegments
+                    ? '<span class="tut-legend-flex-note" title="Green hatched segment represents OpenRouter Flex (:floor) usage"><span class="tut-legend-flex-swatch"></span>Flex (:floor)</span>'
+                    : '';
+                legendEl.innerHTML = pillsHtml + peakKeyHtml + flexKeyHtml;
 
                 legendEl.querySelectorAll('[data-tut-legend-key]').forEach((btn) => {
                     btn.addEventListener('click', () => {
@@ -1234,9 +1502,10 @@ export function mountExtensionUI(controller) {
 
         const defs = createSvgElement('defs');
         const createdPatterns = new Set();
-        const ensurePeakPattern = (color) => {
+        const ensureHatchPattern = (color, hatchType) => {
             const safeHex = String(color || '#4f8ff7').replace(/[^a-zA-Z0-9]/g, '');
-            const patternId = `tut-peak-hatch-${instance.mode}-${safeHex}`;
+            const stripeColor = hatchType === 'flex' ? '#22c55e' : '#fbbf24';
+            const patternId = `tut-${hatchType}-hatch-${instance.mode}-${safeHex}`;
             if (!createdPatterns.has(patternId)) {
                 createdPatterns.add(patternId);
                 const pattern = createSvgElement('pattern', {
@@ -1250,16 +1519,16 @@ export function mountExtensionUI(controller) {
                     width: '6',
                     height: '6',
                     fill: color,
-                    'fill-opacity': '0.86',
+                    'fill-opacity': '0.84',
                 }));
                 pattern.appendChild(createSvgElement('line', {
                     x1: '0',
                     y1: '0',
                     x2: '0',
                     y2: '6',
-                    stroke: '#fbbf24',
-                    'stroke-width': '2',
-                    'stroke-opacity': '0.92',
+                    stroke: stripeColor,
+                    'stroke-width': '2.1',
+                    'stroke-opacity': '0.94',
                 }));
                 defs.appendChild(pattern);
             }
@@ -1308,7 +1577,9 @@ export function mountExtensionUI(controller) {
         const slotW = chartW / points.length;
         const barW = Math.min(36, Math.max(2, slotW * 0.76));
         const gap = slotW - barW;
-        const labelStep = range >= 365 ? 30 : range >= 90 ? 7 : range >= 30 ? 3 : 1;
+        const labelStep = isHourly
+            ? 4
+            : (range >= 365 ? 30 : range >= 90 ? 7 : range >= 30 ? 3 : 1);
 
         points.forEach((pt, idx) => {
             const slotX = margin.left + idx * slotW;
@@ -1347,7 +1618,9 @@ export function mountExtensionUI(controller) {
                             : (b.modelTotalTokens - a.modelTotalTokens);
                         if (modelCmp !== 0) return modelCmp;
                         if (a.modelKey !== b.modelKey) return a.modelKey.localeCompare(b.modelKey);
-                        return Number(a.isPeakSegment) - Number(b.isPeakSegment);
+                        const aHatched = a.hatchType ? 1 : 0;
+                        const bHatched = b.hatchType ? 1 : 0;
+                        return aHatched - bHatched;
                     }).filter(seg => (isCurrency ? seg.cost : seg.tokens) > 0);
 
                     let cumY = barY + barH;
@@ -1367,8 +1640,8 @@ export function mountExtensionUI(controller) {
                             pathD = `M ${barX},${cumY} v-${segH - r} a${r},${r} 0 0 1 ${r},-${r} h${barW - 2 * r} a${r},${r} 0 0 1 ${r},${r} v${segH - r} z`;
                         }
 
-                        const fillVal = seg.isPeakSegment
-                            ? `url(#${ensurePeakPattern(seg.color)})`
+                        const fillVal = seg.hatchType
+                            ? `url(#${ensureHatchPattern(seg.color, seg.hatchType)})`
                             : seg.color;
                         const attrs = {
                             d: pathD,
@@ -1377,8 +1650,11 @@ export function mountExtensionUI(controller) {
                             'pointer-events': 'none',
                             'shape-rendering': 'geometricPrecision',
                         };
-                        if (seg.isPeakSegment) {
-                            attrs.stroke = 'rgba(251, 191, 36, 0.78)';
+                        if (seg.hatchType === 'peak') {
+                            attrs.stroke = 'rgba(251, 191, 36, 0.8)';
+                            attrs['stroke-width'] = '0.6';
+                        } else if (seg.hatchType === 'flex') {
+                            attrs.stroke = 'rgba(34, 197, 94, 0.85)';
                             attrs['stroke-width'] = '0.6';
                         }
 
@@ -1398,7 +1674,10 @@ export function mountExtensionUI(controller) {
                 }
             }
 
-            if (idx % labelStep === 0) {
+            const shouldShowTick = isHourly
+                ? (idx % labelStep === 0 || idx === points.length - 1)
+                : (idx % labelStep === 0);
+            if (shouldShowTick) {
                 const xText = createSvgElement('text', {
                     x: barX + barW / 2,
                     y: height - 6,
@@ -1487,11 +1766,120 @@ export function mountExtensionUI(controller) {
         });
     }
 
+    function getAvailableQuotaProviders(stats, settings) {
+        const map = new Map();
+        for (const src of CORE_QUOTA_PROVIDERS) {
+            const meta = SOURCE_METADATA[src];
+            if (meta) map.set(src, meta.label);
+        }
+        for (const key of Object.keys(stats.byModel || {})) {
+            const parsed = parseModelKey(key);
+            if (parsed.source && parsed.source !== 'unknown') {
+                map.set(parsed.source, parsed.sourceLabel);
+            }
+        }
+        for (const src of Object.keys(settings.providerQuotas || {})) {
+            if (!map.has(src)) {
+                map.set(src, SOURCE_METADATA[src]?.label || (src.charAt(0).toUpperCase() + src.slice(1)));
+            }
+        }
+        return Array.from(map.entries()).sort((a, b) => a[1].localeCompare(b[1]));
+    }
+
+    function updateQuotaControls(root, stats, settings) {
+        const providerSel = q(root, 'quota-provider-select');
+        if (!providerSel) return;
+
+        const providers = getAvailableQuotaProviders(stats, settings);
+        const selected = settings.providerSettings?.selectedQuotaProvider || 'chutes';
+        const quotasMap = settings.providerQuotas || {};
+
+        if (document.activeElement !== providerSel) {
+            providerSel.innerHTML = providers.map(([src, label]) => {
+                const isEnabled = Boolean(quotasMap[src]?.enabled);
+                const suffix = isEnabled ? ' (Active)' : '';
+                return `<option value="${escapeHtml(src)}">${escapeHtml(label + suffix)}</option>`;
+            }).join('');
+            providerSel.value = providers.some(([s]) => s === selected) ? selected : providers[0]?.[0] || 'chutes';
+        }
+
+        const activeProvider = providerSel.value || selected;
+        const activeLabel = SOURCE_METADATA[activeProvider]?.label || activeProvider;
+        const cfg = controller.getProviderQuotaConfig(activeProvider);
+        const snap = controller.getProviderQuotaSnapshot(activeProvider);
+
+        const enableCheck = q(root, 'quota-enabled');
+        const enableLabel = q(root, 'quota-enable-label');
+        const startSel = q(root, 'quota-alert-start');
+        const fieldsWrap = q(root, 'quota-fields');
+
+        if (enableCheck) enableCheck.checked = Boolean(cfg.enabled);
+        if (enableLabel) enableLabel.textContent = `Enable quota & request alerts for ${activeLabel}`;
+        if (startSel && document.activeElement !== startSel) {
+            startSel.value = String(cfg.alertStartPct || 75);
+        }
+        if (fieldsWrap) fieldsWrap.style.display = cfg.enabled ? 'flex' : 'none';
+
+        const spendLimitEl = q(root, 'quota-spend-limit');
+        const spendModeEl = q(root, 'quota-spend-mode');
+        const spendDurWrap = q(root, 'quota-spend-dur-wrap');
+        const spendValEl = q(root, 'quota-spend-val');
+        const spendUnitEl = q(root, 'quota-spend-unit');
+
+        const isSpendRolling = cfg.spendWindowMode === 'rolling-hours' || cfg.spendWindowMode === 'rolling-days';
+        if (spendLimitEl && document.activeElement !== spendLimitEl) {
+            spendLimitEl.value = cfg.spendLimitUsd ? String(cfg.spendLimitUsd) : '';
+        }
+        if (spendModeEl && document.activeElement !== spendModeEl) {
+            spendModeEl.value = cfg.spendWindowMode;
+        }
+        if (spendDurWrap) spendDurWrap.style.display = isSpendRolling ? 'flex' : 'none';
+        if (spendValEl && document.activeElement !== spendValEl) {
+            spendValEl.value = cfg.spendWindowValue ? String(cfg.spendWindowValue) : '';
+        }
+        if (spendUnitEl) {
+            spendUnitEl.textContent = cfg.spendWindowMode === 'rolling-days' ? 'days' : 'hours';
+        }
+
+        const reqLimitEl = q(root, 'quota-req-limit');
+        const reqModeEl = q(root, 'quota-req-mode');
+        const reqDurWrap = q(root, 'quota-req-dur-wrap');
+        const reqValEl = q(root, 'quota-req-val');
+        const reqUnitEl = q(root, 'quota-req-unit');
+
+        const isReqRolling = cfg.requestWindowMode === 'rolling-hours' || cfg.requestWindowMode === 'rolling-days';
+        if (reqLimitEl && document.activeElement !== reqLimitEl) {
+            reqLimitEl.value = cfg.requestLimit ? String(cfg.requestLimit) : '';
+        }
+        if (reqModeEl && document.activeElement !== reqModeEl) {
+            reqModeEl.value = cfg.requestWindowMode;
+        }
+        if (reqDurWrap) reqDurWrap.style.display = isReqRolling ? 'flex' : 'none';
+        if (reqValEl && document.activeElement !== reqValEl) {
+            reqValEl.value = cfg.requestWindowValue ? String(cfg.requestWindowValue) : '';
+        }
+        if (reqUnitEl) {
+            reqUnitEl.textContent = cfg.requestWindowMode === 'rolling-days' ? 'days' : 'hours';
+        }
+
+        const statusEl = q(root, 'quota-live-status');
+        if (statusEl && snap) {
+            const spendPart = cfg.spendLimitUsd
+                ? `Spend: $${snap.spendUsd.toFixed(2)} / $${cfg.spendLimitUsd.toFixed(2)} (${snap.spendWindowLabel})`
+                : `Spend: $${snap.spendUsd.toFixed(2)}`;
+            const reqPart = cfg.requestLimit
+                ? `Requests: ${snap.requests} / ${cfg.requestLimit} (${snap.requestWindowLabel})`
+                : `Requests: ${snap.requests}`;
+            statusEl.textContent = `${activeLabel} — ${spendPart} · ${reqPart}`;
+        }
+    }
+
     function createModelConfigRowElement(modelKey, settings) {
         const parsed = parseModelKey(modelKey);
         const color = controller.getModelColor(modelKey);
         const priceInfo = resolveCompositePrice(modelKey, settings);
         const isDeepSeek = parsed.source === 'deepseek';
+        const isOpenRouter = parsed.source === 'openrouter';
 
         const row = document.createElement('div');
         row.className = 'tut-provider-model-row';
@@ -1509,7 +1897,7 @@ export function mountExtensionUI(controller) {
                     </div>
                     <div class="tut-config-inputs">
                         <div class="tut-price-field">
-                            <label title="DeepSeek Peak input rate per 1M tokens (auto 2x Normal unless edited)">Peak In</label>
+                            <label title="DeepSeek Peak input rate per 1M tokens (auto 2x Normal Input unless edited)">Peak Input</label>
                             <div class="tut-price-input-box">
                                 <span class="tut-price-prefix" aria-hidden="true">$</span>
                                 <input type="number" data-tut-peak-in step="any" min="0" placeholder="0" value="${escapeHtml(formatPriceInputValue(priceInfo.peakIn))}">
@@ -1517,7 +1905,7 @@ export function mountExtensionUI(controller) {
                             </div>
                         </div>
                         <div class="tut-price-field">
-                            <label title="DeepSeek Peak cache hit rate per 1M tokens (auto 2x Cache Hit unless edited)">Peak Cache</label>
+                            <label title="DeepSeek Peak cache hit rate per 1M tokens (auto 2x Cache Hit unless edited)">Peak Cache Hit</label>
                             <div class="tut-price-input-box">
                                 <span class="tut-price-prefix" aria-hidden="true">$</span>
                                 <input type="number" data-tut-peak-cache step="any" min="0" placeholder="0" value="${escapeHtml(formatPriceInputValue(priceInfo.peakCacheRead))}">
@@ -1525,10 +1913,50 @@ export function mountExtensionUI(controller) {
                             </div>
                         </div>
                         <div class="tut-price-field">
-                            <label title="DeepSeek Peak output rate per 1M tokens (auto 2x Normal Out unless edited)">Peak Out</label>
+                            <label title="DeepSeek Peak output rate per 1M tokens (auto 2x Normal Output unless edited)">Peak Output</label>
                             <div class="tut-price-input-box">
                                 <span class="tut-price-prefix" aria-hidden="true">$</span>
                                 <input type="number" data-tut-peak-out step="any" min="0" placeholder="0" value="${escapeHtml(formatPriceInputValue(priceInfo.peakOut))}">
+                                <span class="tut-price-suffix" aria-hidden="true">/1m tokens</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `
+            : '';
+
+        const flexInputsHtml = isOpenRouter
+            ? `
+                <div class="tut-flex-subrow" data-tut-flex-subrow style="display:${settings.options?.openRouterFlex ? 'flex' : 'none'};">
+                    <div class="tut-flex-subrow-head">
+                        <span>Flex Pricing (<code>:floor</code>)</span>
+                        <span class="tut-flex-rate-mode" data-tut-flex-mode-label></span>
+                        <button type="button" class="tut-flex-reset-btn" data-tut-flex-reset title="Restore auto-synced Flex rates" style="display:none;">
+                            Reset Auto
+                        </button>
+                    </div>
+                    <div class="tut-config-inputs">
+                        <div class="tut-price-field">
+                            <label title="OpenRouter Flex input rate per 1M tokens">Flex Input</label>
+                            <div class="tut-price-input-box">
+                                <span class="tut-price-prefix" aria-hidden="true">$</span>
+                                <input type="number" data-tut-flex-in step="any" min="0" placeholder="0" value="${escapeHtml(formatPriceInputValue(priceInfo.flexIn))}">
+                                <span class="tut-price-suffix" aria-hidden="true">/1m tokens</span>
+                            </div>
+                        </div>
+                        <div class="tut-price-field">
+                            <label title="OpenRouter Flex cache hit rate per 1M tokens">Flex Cache Hit</label>
+                            <div class="tut-price-input-box">
+                                <span class="tut-price-prefix" aria-hidden="true">$</span>
+                                <input type="number" data-tut-flex-cache step="any" min="0" placeholder="0" value="${escapeHtml(formatPriceInputValue(priceInfo.flexCacheRead))}">
+                                <span class="tut-price-suffix" aria-hidden="true">/1m tokens</span>
+                            </div>
+                        </div>
+                        <div class="tut-price-field">
+                            <label title="OpenRouter Flex output rate per 1M tokens">Flex Output</label>
+                            <div class="tut-price-input-box">
+                                <span class="tut-price-prefix" aria-hidden="true">$</span>
+                                <input type="number" data-tut-flex-out step="any" min="0" placeholder="0" value="${escapeHtml(formatPriceInputValue(priceInfo.flexOut))}">
                                 <span class="tut-price-suffix" aria-hidden="true">/1m tokens</span>
                             </div>
                         </div>
@@ -1541,13 +1969,13 @@ export function mountExtensionUI(controller) {
             <div class="tut-config-head">
                 <input type="color" class="tut-color-picker" value="${escapeHtml(color)}" title="Bar color for ${escapeHtml(parsed.displayLabel)}">
                 <span class="tut-config-model" title="${escapeHtml(parsed.modelId)}">${escapeHtml(parsed.modelId)}</span>
-                <span class="tut-price-tag ${priceInfo.manualLocked ? 'is-locked' : ''}" data-tut-row-tag></span>
+                <span class="tut-price-tag ${priceInfo.manualLocked ? 'is-locked' : ''}" data-tut-row-tag style="display:none;"></span>
                 <button type="button" class="tut-lock-btn ${priceInfo.manualLocked ? 'is-locked' : ''}" data-tut-row-lock title=""></button>
             </div>
             <div class="tut-config-inputs">
                 <div class="tut-price-field">
                     <label title="${isDeepSeek ? 'Normal (1x) input rate per 1M tokens' : 'Uncached input rate per 1M tokens'}">
-                        ${isDeepSeek ? 'Normal In' : 'Uncached In'}
+                        ${isDeepSeek ? 'Normal Input' : 'Uncached Input'}
                     </label>
                     <div class="tut-price-input-box">
                         <span class="tut-price-prefix" aria-hidden="true">$</span>
@@ -1565,7 +1993,7 @@ export function mountExtensionUI(controller) {
                 </div>
                 <div class="tut-price-field">
                     <label title="${isDeepSeek ? 'Normal (1x) output rate per 1M tokens' : 'Output rate per 1M tokens'}">
-                        ${isDeepSeek ? 'Normal Out' : 'Output'}
+                        ${isDeepSeek ? 'Normal Output' : 'Output'}
                     </label>
                     <div class="tut-price-input-box">
                         <span class="tut-price-prefix" aria-hidden="true">$</span>
@@ -1575,6 +2003,7 @@ export function mountExtensionUI(controller) {
                 </div>
             </div>
             ${peakInputsHtml}
+            ${flexInputsHtml}
         `;
 
         const colorInput = row.querySelector('.tut-color-picker');
@@ -1632,6 +2061,37 @@ export function mountExtensionUI(controller) {
             if (pResetBtn) {
                 pResetBtn.addEventListener('click', () => {
                     controller.resetManualPeakPrice(modelKey);
+                    refreshAllInstances();
+                });
+            }
+        }
+
+        if (isOpenRouter) {
+            const fInEl = row.querySelector('[data-tut-flex-in]');
+            const fCacheEl = row.querySelector('[data-tut-flex-cache]');
+            const fOutEl = row.querySelector('[data-tut-flex-out]');
+            const fResetBtn = row.querySelector('[data-tut-flex-reset]');
+
+            let flexDebounce = null;
+            const commitFlexPrices = () => {
+                controller.setManualFlexPrice(modelKey, {
+                    flexIn: fInEl.value,
+                    flexCacheRead: fCacheEl.value,
+                    flexOut: fOutEl.value,
+                });
+                refreshAllInstances({ skipConfigRebuild: false });
+            };
+
+            [fInEl, fCacheEl, fOutEl].forEach((inp) => {
+                inp.addEventListener('input', () => {
+                    clearTimeout(flexDebounce);
+                    flexDebounce = setTimeout(commitFlexPrices, 350);
+                });
+            });
+
+            if (fResetBtn) {
+                fResetBtn.addEventListener('click', () => {
+                    controller.resetManualFlexPrice(modelKey);
                     refreshAllInstances();
                 });
             }
@@ -1743,17 +2203,20 @@ export function mountExtensionUI(controller) {
         }
 
         const isDeepSeek = parsed.source === 'deepseek';
-        const hasFlex = parsed.source === 'openrouter' && Number.isFinite(priceInfo.flexIn);
+        const isOpenRouter = parsed.source === 'openrouter';
+
+        // Only show tag when Locked or Unpriced (no orphaned models.dev / sourceTag badges)
         if (tagEl) {
             tagEl.classList.toggle('is-locked', Boolean(priceInfo.manualLocked));
             if (priceInfo.manualLocked) {
                 tagEl.textContent = 'Locked';
-            } else if (hasFlex) {
-                tagEl.textContent = `Flex $${formatPriceInputValue(priceInfo.flexIn)}`;
-            } else if (priceInfo.resolved) {
-                tagEl.textContent = priceInfo.sourceTag || 'Auto';
-            } else {
+                tagEl.style.display = 'inline-block';
+            } else if (!priceInfo.resolved) {
                 tagEl.textContent = 'Unpriced';
+                tagEl.style.display = 'inline-block';
+            } else {
+                tagEl.textContent = '';
+                tagEl.style.display = 'none';
             }
         }
 
@@ -1800,6 +2263,34 @@ export function mountExtensionUI(controller) {
                 pResetBtn.style.display = priceInfo.customPeak ? 'inline-flex' : 'none';
             }
         }
+
+        if (isOpenRouter) {
+            const flexSubrow = row.querySelector('[data-tut-flex-subrow]');
+            const fInEl = row.querySelector('[data-tut-flex-in]');
+            const fCacheEl = row.querySelector('[data-tut-flex-cache]');
+            const fOutEl = row.querySelector('[data-tut-flex-out]');
+            const fModeLabel = row.querySelector('[data-tut-flex-mode-label]');
+            const fResetBtn = row.querySelector('[data-tut-flex-reset]');
+
+            if (flexSubrow) {
+                flexSubrow.style.display = settings.options?.openRouterFlex ? 'flex' : 'none';
+            }
+            if (fInEl && document.activeElement !== fInEl) {
+                fInEl.value = formatPriceInputValue(priceInfo.flexIn);
+            }
+            if (fCacheEl && document.activeElement !== fCacheEl) {
+                fCacheEl.value = formatPriceInputValue(priceInfo.flexCacheRead);
+            }
+            if (fOutEl && document.activeElement !== fOutEl) {
+                fOutEl.value = formatPriceInputValue(priceInfo.flexOut);
+            }
+            if (fModeLabel) {
+                fModeLabel.textContent = priceInfo.customFlex ? '(custom)' : '(auto)';
+            }
+            if (fResetBtn) {
+                fResetBtn.style.display = priceInfo.customFlex ? 'inline-flex' : 'none';
+            }
+        }
     }
 
     function updateInstance(instance, { skipConfigRebuild = false } = {}) {
@@ -1807,9 +2298,8 @@ export function mountExtensionUI(controller) {
         const stats = controller.getStats();
         const costs = controller.getPeriodFinancials();
         const settings = controller.getSettings();
-        const sourceInfo = controller.getActiveSourceInfo();
+        const ds = settings.display || DEFAULT_DISPLAY_SETTINGS;
 
-        // Sync aposematic Reset All text color against active SillyTavern Main Text theme color
         try {
             const rootStyle = getComputedStyle(root);
             const bodyStyle = getComputedStyle(document.body);
@@ -1825,19 +2315,49 @@ export function mountExtensionUI(controller) {
         updateStatCards(root, stats, costs);
         renderChartForInstance(instance);
         renderProviderGroupingControls(root);
+        updateQuotaControls(root, stats, settings);
         if (!skipConfigRebuild) {
             renderConfigRows(root);
+        } else {
+            root.querySelectorAll('[data-tut-config-key]').forEach((row) => {
+                const key = row.getAttribute('data-tut-config-key');
+                if (key) syncConfigRowValues(row, key);
+            });
         }
 
         const tokEl = q(root, 'tokenizer-label');
         if (tokEl) tokEl.textContent = `Tokenizer: ${stats.tokenizer || 'Unknown'}`;
 
-        // Display settings checkboxes
-        const visiblePeriods = settings.display?.visiblePeriods || DEFAULT_DISPLAY_SETTINGS.visiblePeriods;
+        // Display settings
+        const visiblePeriods = ds.visiblePeriods || DEFAULT_DISPLAY_SETTINGS.visiblePeriods;
         root.querySelectorAll('[data-tut-period-toggle]').forEach((cb) => {
             const key = cb.getAttribute('data-tut-period-toggle');
             cb.checked = Boolean(visiblePeriods[key]);
         });
+
+        const timeFmtSel = q(root, 'disp-time-format');
+        if (timeFmtSel) timeFmtSel.value = ds.timeFormat || '12h';
+
+        const monthFmtSel = q(root, 'disp-month-format');
+        if (monthFmtSel) monthFmtSel.value = ds.monthFormat || 'short';
+
+        const dateOrderSel = q(root, 'disp-date-order');
+        if (dateOrderSel) dateOrderSel.value = ds.dateOrder || 'MDY';
+
+        const showDatesCheck = q(root, 'disp-show-table-dates');
+        const tableDateOpts = q(root, 'disp-table-date-options');
+        const showDates = ds.showCostTableDates !== false;
+        if (showDatesCheck) showDatesCheck.checked = showDates;
+        if (tableDateOpts) tableDateOpts.style.display = showDates ? 'grid' : 'none';
+
+        const tableWeekdaySel = q(root, 'disp-table-weekday');
+        if (tableWeekdaySel) tableWeekdaySel.value = ds.tableWeekday || 'short';
+
+        const tableStyleSel = q(root, 'disp-table-style');
+        if (tableStyleSel) tableStyleSel.value = ds.tableDateStyle || 'human';
+
+        const tableYearSel = q(root, 'disp-table-year');
+        if (tableYearSel) tableYearSel.value = ds.tableShowYear ? 'show' : 'hide';
 
         const wandSel = q(root, 'wand-period-select');
         if (wandSel) wandSel.value = settings.options?.wandCostPeriod || '1d';
@@ -1860,36 +2380,9 @@ export function mountExtensionUI(controller) {
         const flexCheck = q(root, 'opt-openrouter-flex');
         if (flexCheck) flexCheck.checked = Boolean(settings.options?.openRouterFlex);
 
-        // Provider settings: Chutes
-        const chutesSettings = settings.providerSettings?.chutes || {};
-        const chutesLegacyCheck = q(root, 'opt-chutes-legacy');
-        const chutesFields = q(root, 'chutes-legacy-fields');
-        const chutesSpendEl = q(root, 'opt-chutes-spend-cap');
-        const chutesReqEl = q(root, 'opt-chutes-req-cap');
-        const chutesStatusEl = q(root, 'chutes-quota-status');
-
-        if (chutesLegacyCheck) chutesLegacyCheck.checked = Boolean(chutesSettings.legacySubscriber);
-        if (chutesFields) chutesFields.style.display = chutesSettings.legacySubscriber ? 'flex' : 'none';
-        if (chutesSpendEl && document.activeElement !== chutesSpendEl) {
-            chutesSpendEl.value = Number.isFinite(chutesSettings.windowSpendCapUsd) && chutesSettings.windowSpendCapUsd > 0
-                ? String(chutesSettings.windowSpendCapUsd)
-                : '';
-        }
-        if (chutesReqEl && document.activeElement !== chutesReqEl) {
-            chutesReqEl.value = Number.isFinite(chutesSettings.dailyRequestCap) && chutesSettings.dailyRequestCap > 0
-                ? String(chutesSettings.dailyRequestCap)
-                : '';
-        }
-        if (chutesStatusEl && controller.getChutesQuotaSnapshot) {
-            const snap = controller.getChutesQuotaSnapshot();
-            chutesStatusEl.textContent = `4h window: $${snap.windowSpendUsd.toFixed(2)} (${snap.windowCount} reqs) · Today UTC: ${snap.dailyCount} reqs`;
-        }
-
         const refreshLabel = q(root, 'refresh-label');
         if (refreshLabel) {
-            refreshLabel.textContent = isSyncingPrices
-                ? 'Syncing...'
-                : `Refresh Pricing (${sourceInfo.sourceLabel})`;
+            refreshLabel.textContent = isSyncingPrices ? 'Syncing...' : 'Refresh Pricing';
         }
 
         const refreshIcon = q(root, 'refresh-icon');
@@ -1899,7 +2392,7 @@ export function mountExtensionUI(controller) {
 
         const syncMeta = q(root, 'sync-meta');
         if (syncMeta) {
-            syncMeta.textContent = formatRelativeTime(settings.lastPriceRefreshAt);
+            syncMeta.textContent = formatSyncedTimestamp(settings.lastPriceRefreshAt, ds);
         }
     }
 
@@ -1972,7 +2465,7 @@ export function mountExtensionUI(controller) {
             });
         });
 
-        // Display settings: Displayed Cost Tables
+        // Display settings: Cost table toggles + Date/Time formatting
         hostEl.querySelectorAll('[data-tut-period-toggle]').forEach((cb) => {
             cb.addEventListener('change', () => {
                 const key = cb.getAttribute('data-tut-period-toggle');
@@ -1981,10 +2474,132 @@ export function mountExtensionUI(controller) {
             });
         });
 
+        const timeFmtSel = q(hostEl, 'disp-time-format');
+        if (timeFmtSel) {
+            timeFmtSel.addEventListener('change', () => {
+                controller.updateDisplaySettings({ timeFormat: timeFmtSel.value === '24h' ? '24h' : '12h' });
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        const monthFmtSel = q(hostEl, 'disp-month-format');
+        if (monthFmtSel) {
+            monthFmtSel.addEventListener('change', () => {
+                controller.updateDisplaySettings({ monthFormat: monthFmtSel.value === 'long' ? 'long' : 'short' });
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        const dateOrderSel = q(hostEl, 'disp-date-order');
+        if (dateOrderSel) {
+            dateOrderSel.addEventListener('change', () => {
+                const val = ['MDY', 'DMY', 'YMD'].includes(dateOrderSel.value) ? dateOrderSel.value : 'MDY';
+                controller.updateDisplaySettings({ dateOrder: val });
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        const showDatesCheck = q(hostEl, 'disp-show-table-dates');
+        if (showDatesCheck) {
+            showDatesCheck.addEventListener('change', () => {
+                controller.updateDisplaySettings({ showCostTableDates: showDatesCheck.checked });
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        const tableWeekdaySel = q(hostEl, 'disp-table-weekday');
+        if (tableWeekdaySel) {
+            tableWeekdaySel.addEventListener('change', () => {
+                const val = ['off', 'short', 'long'].includes(tableWeekdaySel.value) ? tableWeekdaySel.value : 'short';
+                controller.updateDisplaySettings({ tableWeekday: val });
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        const tableStyleSel = q(hostEl, 'disp-table-style');
+        if (tableStyleSel) {
+            tableStyleSel.addEventListener('change', () => {
+                controller.updateDisplaySettings({ tableDateStyle: tableStyleSel.value === 'numerical' ? 'numerical' : 'human' });
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        const tableYearSel = q(hostEl, 'disp-table-year');
+        if (tableYearSel) {
+            tableYearSel.addEventListener('change', () => {
+                controller.updateDisplaySettings({ tableShowYear: tableYearSel.value === 'show' });
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
         const wandSel = q(hostEl, 'wand-period-select');
         if (wandSel) {
             wandSel.addEventListener('change', () => {
                 controller.setOption('wandCostPeriod', wandSel.value);
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        // Provider Settings: Generic Spend & Request Quotas
+        const getSelectedQuotaSrc = () => q(hostEl, 'quota-provider-select')?.value ||
+            controller.getSettings().providerSettings?.selectedQuotaProvider || 'chutes';
+
+        const quotaProviderSel = q(hostEl, 'quota-provider-select');
+        if (quotaProviderSel) {
+            quotaProviderSel.addEventListener('change', () => {
+                controller.setSelectedQuotaProvider(quotaProviderSel.value);
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        const quotaEnabledCheck = q(hostEl, 'quota-enabled');
+        if (quotaEnabledCheck) {
+            quotaEnabledCheck.addEventListener('change', () => {
+                controller.updateProviderQuotaConfig(getSelectedQuotaSrc(), { enabled: quotaEnabledCheck.checked });
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        const quotaStartSel = q(hostEl, 'quota-alert-start');
+        if (quotaStartSel) {
+            quotaStartSel.addEventListener('change', () => {
+                controller.updateProviderQuotaConfig(getSelectedQuotaSrc(), { alertStartPct: Number(quotaStartSel.value) || 75 });
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        const wireNumericQuotaField = (el, key, isInt = false) => {
+            if (!el) return;
+            let timer = null;
+            el.addEventListener('input', () => {
+                clearTimeout(timer);
+                timer = setTimeout(() => {
+                    const num = isInt ? Number.parseInt(el.value, 10) : Number.parseFloat(el.value);
+                    controller.updateProviderQuotaConfig(getSelectedQuotaSrc(), {
+                        [key]: Number.isFinite(num) && num > 0 ? num : null,
+                    });
+                    refreshAllInstances({ skipConfigRebuild: true });
+                }, 300);
+            });
+        };
+
+        wireNumericQuotaField(q(hostEl, 'quota-spend-limit'), 'spendLimitUsd', false);
+        wireNumericQuotaField(q(hostEl, 'quota-spend-val'), 'spendWindowValue', false);
+        wireNumericQuotaField(q(hostEl, 'quota-req-limit'), 'requestLimit', true);
+        wireNumericQuotaField(q(hostEl, 'quota-req-val'), 'requestWindowValue', false);
+
+        const spendModeSel = q(hostEl, 'quota-spend-mode');
+        if (spendModeSel) {
+            spendModeSel.addEventListener('change', () => {
+                controller.updateProviderQuotaConfig(getSelectedQuotaSrc(), { spendWindowMode: spendModeSel.value });
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        const reqModeSel = q(hostEl, 'quota-req-mode');
+        if (reqModeSel) {
+            reqModeSel.addEventListener('change', () => {
+                controller.updateProviderQuotaConfig(getSelectedQuotaSrc(), { requestWindowMode: reqModeSel.value });
                 refreshAllInstances({ skipConfigRebuild: true });
             });
         }
@@ -2028,45 +2643,6 @@ export function mountExtensionUI(controller) {
             flexCheck.addEventListener('change', () => {
                 controller.setOption('openRouterFlex', flexCheck.checked);
                 refreshAllInstances({ skipConfigRebuild: true });
-            });
-        }
-
-        // Provider Settings: Chutes
-        const chutesLegacyCheck = q(hostEl, 'opt-chutes-legacy');
-        if (chutesLegacyCheck) {
-            chutesLegacyCheck.addEventListener('change', () => {
-                controller.updateProviderSettings('chutes', { legacySubscriber: chutesLegacyCheck.checked });
-                refreshAllInstances({ skipConfigRebuild: true });
-            });
-        }
-
-        const chutesSpendEl = q(hostEl, 'opt-chutes-spend-cap');
-        if (chutesSpendEl) {
-            let spendTimer = null;
-            chutesSpendEl.addEventListener('input', () => {
-                clearTimeout(spendTimer);
-                spendTimer = setTimeout(() => {
-                    const num = Number.parseFloat(chutesSpendEl.value);
-                    controller.updateProviderSettings('chutes', {
-                        windowSpendCapUsd: Number.isFinite(num) && num > 0 ? num : null,
-                    });
-                    refreshAllInstances({ skipConfigRebuild: true });
-                }, 300);
-            });
-        }
-
-        const chutesReqEl = q(hostEl, 'opt-chutes-req-cap');
-        if (chutesReqEl) {
-            let reqTimer = null;
-            chutesReqEl.addEventListener('input', () => {
-                clearTimeout(reqTimer);
-                reqTimer = setTimeout(() => {
-                    const num = Number.parseInt(chutesReqEl.value, 10);
-                    controller.updateProviderSettings('chutes', {
-                        dailyRequestCap: Number.isFinite(num) && num > 0 ? num : null,
-                    });
-                    refreshAllInstances({ skipConfigRebuild: true });
-                }, 300);
             });
         }
 
@@ -2134,7 +2710,6 @@ export function mountExtensionUI(controller) {
             cancelBtn.addEventListener('click', () => countdown.cancel());
         }
 
-        // ResizeObserver per chart canvas
         const canvas = q(hostEl, 'chart-canvas');
         if (canvas && typeof ResizeObserver !== 'undefined') {
             const ro = new ResizeObserver((entries) => {
@@ -2362,10 +2937,6 @@ export function mountExtensionUI(controller) {
     const handleConnectionDomChange = () => {
         for (const inst of instances) {
             updatePeakBanner(inst.root);
-            const refreshLabel = q(inst.root, 'refresh-label');
-            if (refreshLabel && !isSyncingPrices) {
-                refreshLabel.textContent = `Refresh Pricing (${controller.getActiveSourceInfo().sourceLabel})`;
-            }
         }
         updateWandAndFloatingChrome();
     };
