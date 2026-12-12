@@ -4,6 +4,7 @@ import {
     applyOpenRouterFlexToPayload,
     extractUsageFromPayload,
     parseSSEUsage,
+    resolveFlexFlag,
 } from '../src/capture.js';
 
 test('applyOpenRouterFlexToPayload appends :floor to standard OpenRouter models when enabled', () => {
@@ -32,6 +33,62 @@ test('applyOpenRouterFlexToPayload appends :floor to standard OpenRouter models 
     assert.equal(customRes.modified, true);
     assert.equal(customRes.flexRequested, true);
     assert.match(customRes.body.custom_include_body, /service_tier:\s*flex/);
+});
+
+test('applyOpenRouterFlexToPayload prepends /flex tier slugs for explicit provider routing', () => {
+    const withProviderOrder = applyOpenRouterFlexToPayload({
+        chat_completion_source: 'openrouter',
+        model: 'z-ai/glm-4.7',
+        provider: { allow_fallbacks: false, order: ['DeepInfra'] },
+    }, true);
+    assert.equal(withProviderOrder.modified, true);
+    assert.equal(withProviderOrder.body.model, 'z-ai/glm-4.7:floor');
+    assert.deepEqual(withProviderOrder.body.provider, {
+        allow_fallbacks: false,
+        order: ['deepinfra/flex', 'DeepInfra'],
+    });
+
+    // Idempotent when already expanded or already has a variant suffix
+    const alreadyExpanded = applyOpenRouterFlexToPayload({
+        chat_completion_source: 'openrouter',
+        model: 'z-ai/glm-4.7:floor',
+        provider: { allow_fallbacks: false, order: ['deepinfra/flex', 'DeepInfra'] },
+    }, true);
+    assert.equal(alreadyExpanded.modified, false);
+    assert.deepEqual(alreadyExpanded.body.provider.order, ['deepinfra/flex', 'DeepInfra']);
+
+    // Expands SillyTavern openrouter_providers array and multi-word provider names
+    const withStProviders = applyOpenRouterFlexToPayload({
+        chat_completion_source: 'openrouter',
+        model: 'z-ai/glm-4.7',
+        openrouter_providers: ['DeepInfra', 'Google Vertex', 'deepinfra/fp8'],
+    }, true);
+    assert.equal(withStProviders.modified, true);
+    assert.deepEqual(withStProviders.body.openrouter_providers, [
+        'deepinfra/flex',
+        'DeepInfra',
+        'google-vertex/flex',
+        'Google Vertex',
+        'deepinfra/fp8',
+    ]);
+
+    // Expands provider.only so Flex endpoints aren't filtered out
+    const withOnly = applyOpenRouterFlexToPayload({
+        chat_completion_source: 'openrouter',
+        model: 'z-ai/glm-4.7',
+        provider: { only: ['DeepInfra'] },
+    }, true);
+    assert.equal(withOnly.modified, true);
+    assert.deepEqual(withOnly.body.provider.only, ['deepinfra/flex', 'DeepInfra']);
+});
+
+test('resolveFlexFlag trusts API-reported service_tier and avoids false positives', () => {
+    assert.equal(resolveFlexFlag({ serviceTier: 'flex' }), true);
+    assert.equal(resolveFlexFlag({ serviceTier: 'FLEX' }), true);
+    assert.equal(resolveFlexFlag({ serviceTier: 'default' }), false);
+    assert.equal(resolveFlexFlag({ serviceTier: 'priority' }), false);
+    assert.equal(resolveFlexFlag({ serviceTier: null }), false);
+    assert.equal(resolveFlexFlag(null), false);
 });
 
 test('extractUsageFromPayload parses DeepSeek, OpenRouter, and Anthropic cache token formats', () => {

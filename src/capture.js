@@ -25,6 +25,45 @@ export function isGenerationUrl(url) {
     return GENERATION_URLS.some(pattern => normalized.includes(pattern));
 }
 
+function toOpenRouterProviderSlug(name) {
+    return String(name || '')
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, '-');
+}
+
+function expandProviderListWithFlex(list) {
+    if (!Array.isArray(list) || list.length === 0) {
+        return { list, modified: false };
+    }
+
+    const next = [];
+    const seen = new Set();
+    let modified = false;
+
+    for (const rawEntry of list) {
+        const entry = typeof rawEntry === 'string' ? rawEntry.trim() : '';
+        if (!entry) continue;
+        const lower = entry.toLowerCase();
+
+        if (!entry.includes('/')) {
+            const flexSlug = `${toOpenRouterProviderSlug(entry)}/flex`;
+            if (flexSlug !== '/flex' && !seen.has(flexSlug)) {
+                next.push(flexSlug);
+                seen.add(flexSlug);
+                modified = true;
+            }
+        }
+
+        if (!seen.has(lower)) {
+            next.push(entry);
+            seen.add(lower);
+        }
+    }
+
+    return { list: next, modified };
+}
+
 /**
  * Apply opt-in OpenRouter Flex routing to an outbound SillyTavern generation body.
  * Returns { body, flexRequested, modified }.
@@ -41,16 +80,60 @@ export function applyOpenRouterFlexToPayload(parsedBody, openRouterFlex) {
     const rawModel = typeof parsedBody.model === 'string' ? parsedBody.model.trim() : '';
 
     if (source === 'openrouter' && rawModel) {
-        if (/:floor$/i.test(rawModel)) {
-            return { body: parsedBody, flexRequested: true, modified: false };
-        }
         if (/:(?:nitro|free|online|thinking|extended)$/i.test(rawModel)) {
             return { body: parsedBody, flexRequested: false, modified: false };
         }
+
+        let modified = false;
+        const nextBody = { ...parsedBody };
+
+        if (!/:floor$/i.test(rawModel)) {
+            nextBody.model = `${rawModel}:floor`;
+            modified = true;
+        }
+
+        // OpenRouter's explicit provider.order overrides :floor sorting, and base
+        // provider slugs (e.g. "DeepInfra") do not match tier-suffixed Flex endpoints.
+        // Prepending "<slug>/flex" before each base provider lets OpenRouter try that
+        // provider's Flex tier first while falling back to the same provider's standard
+        // endpoint if Flex is unsupported or at capacity (preserving allow_fallbacks: false).
+        if (parsedBody.provider && typeof parsedBody.provider === 'object') {
+            let providerModified = false;
+            const nextProvider = { ...parsedBody.provider };
+
+            if (Array.isArray(parsedBody.provider.order) && parsedBody.provider.order.length > 0) {
+                const expanded = expandProviderListWithFlex(parsedBody.provider.order);
+                if (expanded.modified) {
+                    nextProvider.order = expanded.list;
+                    providerModified = true;
+                }
+            }
+            if (Array.isArray(parsedBody.provider.only) && parsedBody.provider.only.length > 0) {
+                const expanded = expandProviderListWithFlex(parsedBody.provider.only);
+                if (expanded.modified) {
+                    nextProvider.only = expanded.list;
+                    providerModified = true;
+                }
+            }
+
+            if (providerModified) {
+                nextBody.provider = nextProvider;
+                modified = true;
+            }
+        }
+
+        if (Array.isArray(parsedBody.openrouter_providers) && parsedBody.openrouter_providers.length > 0) {
+            const expanded = expandProviderListWithFlex(parsedBody.openrouter_providers);
+            if (expanded.modified) {
+                nextBody.openrouter_providers = expanded.list;
+                modified = true;
+            }
+        }
+
         return {
-            body: { ...parsedBody, model: `${rawModel}:floor` },
+            body: modified ? nextBody : parsedBody,
             flexRequested: true,
-            modified: true,
+            modified,
         };
     }
 
@@ -76,6 +159,19 @@ export function applyOpenRouterFlexToPayload(parsedBody, openRouterFlex) {
     }
 
     return { body: parsedBody, flexRequested: false, modified: false };
+}
+
+/**
+ * Determine whether a completed response was actually served on the Flex tier.
+ * Never assumes Flex solely because Flex was requested; trusts API-reported service_tier.
+ * @param {{ serviceTier?: string|null }|null} extracted
+ * @returns {boolean}
+ */
+export function resolveFlexFlag(extracted) {
+    if (!extracted || typeof extracted.serviceTier !== 'string') {
+        return false;
+    }
+    return extracted.serviceTier.trim().toLowerCase() === 'flex';
 }
 
 /**
@@ -106,9 +202,10 @@ export function extractUsageFromPayload(json) {
     const upstreamProvider = typeof json.provider === 'string' && json.provider.trim()
         ? json.provider.trim()
         : null;
-    const serviceTier = typeof json.service_tier === 'string' && json.service_tier.trim()
-        ? json.service_tier.trim().toLowerCase()
-        : null;
+    const rawServiceTier = (typeof json.service_tier === 'string' && json.service_tier.trim())
+        ? json.service_tier
+        : (typeof usage?.service_tier === 'string' && usage.service_tier.trim() ? usage.service_tier : null);
+    const serviceTier = rawServiceTier ? rawServiceTier.trim().toLowerCase() : null;
     const model = typeof json.model === 'string' && json.model.trim()
         ? stripRoutingVariant(json.model)
         : null;
@@ -268,10 +365,7 @@ async function consumeClonedResponse(clonedResponse, requestMeta) {
             extracted = extractUsageFromPayload(json);
         }
 
-        const isFlex = Boolean(
-            requestMeta?.flexRequested ||
-            extracted?.serviceTier === 'flex',
-        );
+        const isFlex = resolveFlexFlag(extracted);
 
         const upstreamProvider =
             extracted?.upstreamProvider ||
@@ -287,7 +381,7 @@ async function consumeClonedResponse(clonedResponse, requestMeta) {
             total: extracted?.total ?? null,
             cost: extracted?.cost ?? null,
             upstreamProvider,
-            serviceTier: extracted?.serviceTier || (isFlex ? 'flex' : null),
+            serviceTier: extracted?.serviceTier || null,
             isFlex,
             hasTokenCounts: Boolean(
                 extracted &&
