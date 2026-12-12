@@ -94,13 +94,41 @@ test('applyOpenRouterFlexToPayload prepends /flex tier slugs for explicit provid
     assert.deepEqual(withOnly.body.provider.only, ['deepinfra/flex', 'DeepInfra']);
 });
 
-test('resolveFlexFlag trusts API-reported service_tier and avoids false positives', () => {
-    assert.equal(resolveFlexFlag({ serviceTier: 'flex' }), true);
-    assert.equal(resolveFlexFlag({ serviceTier: 'FLEX' }), true);
-    assert.equal(resolveFlexFlag({ serviceTier: 'default' }), false);
-    assert.equal(resolveFlexFlag({ serviceTier: 'priority' }), false);
-    assert.equal(resolveFlexFlag({ serviceTier: null }), false);
-    assert.equal(resolveFlexFlag(null), false);
+test('resolveFlexFlag trusts explicit service_tier, checks cost when SSE omits it, and falls back to flexRequested', () => {
+    // Explicit service_tier always wins
+    assert.equal(resolveFlexFlag({ serviceTier: 'flex' }, { flexRequested: false }), true);
+    assert.equal(resolveFlexFlag({ serviceTier: 'FLEX' }, { flexRequested: false }), true);
+    assert.equal(resolveFlexFlag({ serviceTier: 'default' }, { flexRequested: true }), false);
+    assert.equal(resolveFlexFlag({ serviceTier: 'priority' }, { flexRequested: true }), false);
+
+    // When SSE omits service_tier and flex wasn't requested -> false
+    assert.equal(resolveFlexFlag({ serviceTier: null }, { flexRequested: false }), false);
+    assert.equal(resolveFlexFlag(null, { flexRequested: false }), false);
+
+    // When SSE omits service_tier and flex WAS requested:
+    // 1. Without distinct rates synced -> trusts flexRequested
+    assert.equal(resolveFlexFlag({ serviceTier: null }, { flexRequested: true }), true);
+
+    // 2. With distinct Standard vs Flex rates synced (GLM-4.7 DeepInfra: $0.40/$1.75 vs $0.32/$1.40):
+    const glmPrice = {
+        resolved: true,
+        in: 0.40,
+        cacheRead: 0.08,
+        out: 1.75,
+        flexIn: 0.32,
+        flexCacheRead: 0.064,
+        flexOut: 1.40,
+    };
+    // Actual Flex billed ($0.01053 for 24018 in / 2109 out) -> true
+    assert.equal(
+        resolveFlexFlag({ serviceTier: null, input: 24018, cachedInput: 0, output: 2109, cost: 0.010531976 }, { flexRequested: true }, glmPrice),
+        true,
+    );
+    // Silent fallback to Standard billed ($0.01415 for 24018 in / 2678 out) -> false
+    assert.equal(
+        resolveFlexFlag({ serviceTier: null, input: 24018, cachedInput: 0, output: 2678, cost: 0.014150763 }, { flexRequested: true }, glmPrice),
+        false,
+    );
 });
 
 test('extractUsageFromPayload parses DeepSeek, OpenRouter, and Anthropic cache token formats', () => {

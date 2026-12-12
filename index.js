@@ -48,7 +48,7 @@ import {
     resolveCompositePrice,
     sanitizePriceEntry,
 } from './src/pricing.js';
-import { awaitLatestCapture, extractUsageFromPayload, installFetchTap, resetCaptureState } from './src/capture.js';
+import { awaitLatestCapture, extractUsageFromPayload, installFetchTap, resetCaptureState, resolveFlexFlag } from './src/capture.js';
 import {
     addBucketUsage,
     buildUsageCsv,
@@ -534,17 +534,36 @@ function recordUsage(inputTokens, outputTokens, _chatId = null, modelId = null, 
     const source = normalizeSource(metadata?.source || getActiveSourceInfo().source);
     const cleanModel = modelId ? stripRoutingVariant(modelId) : null;
     const compositeKey = cleanModel ? makeModelKey(source, cleanModel) : null;
+    const inputNum = Math.max(0, Number(inputTokens) || 0);
+    const cachedNum = Math.max(0, Number(metadata?.cachedInput) || 0);
+    const outputNum = Math.max(0, Number(outputTokens) || 0);
+    const costNum = Number.isFinite(metadata?.cost) && metadata.cost >= 0 ? metadata.cost : null;
     const isPeak = source === 'deepseek' &&
         getDeepSeekPeakStatus(now, settings.holidayCache, settings.providerSettings?.deepseek).isPeak;
-    const isFlex = Boolean(metadata?.isFlex);
+
+    let isFlex = Boolean(metadata?.isFlex);
+    if (source === 'openrouter' && (metadata?.serviceTier !== undefined || metadata?.flexRequested !== undefined)) {
+        const priceInfo = compositeKey ? resolveCompositePrice(compositeKey, settings) : null;
+        isFlex = resolveFlexFlag(
+            {
+                serviceTier: metadata?.serviceTier ?? null,
+                cost: costNum,
+                input: inputNum,
+                cachedInput: cachedNum,
+                output: outputNum,
+            },
+            { flexRequested: Boolean(metadata?.flexRequested) },
+            priceInfo,
+        );
+    }
 
     const delta = {
-        input: Math.max(0, Number(inputTokens) || 0),
-        cachedInput: Math.max(0, Number(metadata?.cachedInput) || 0),
+        input: inputNum,
+        cachedInput: cachedNum,
         cacheWriteInput: Math.max(0, Number(metadata?.cacheWriteInput) || 0),
-        output: Math.max(0, Number(outputTokens) || 0),
+        output: outputNum,
         messageCount: 1,
-        cost: Number.isFinite(metadata?.cost) && metadata.cost >= 0 ? metadata.cost : null,
+        cost: costNum,
         isPeak,
         isFlex,
         subProvider: metadata?.upstreamProvider || null,
@@ -931,6 +950,8 @@ async function resolveCapturedApiMetrics(message) {
         output: captured?.output ?? extraUsage?.output ?? null,
         cost: captured?.cost ?? extraUsage?.cost ?? null,
         upstreamProvider: captured?.upstreamProvider || extraUsage?.upstreamProvider || null,
+        serviceTier: captured?.serviceTier ?? extraUsage?.serviceTier ?? null,
+        flexRequested: Boolean(captured?.flexRequested),
         isFlex: Boolean(captured?.isFlex),
     };
 }
@@ -983,6 +1004,8 @@ async function handleMessageReceived(messageIndex, type) {
             cacheWriteInput: apiMetrics?.cacheWriteInput || 0,
             cost: apiMetrics?.cost ?? null,
             upstreamProvider: apiMetrics?.upstreamProvider || null,
+            serviceTier: apiMetrics?.serviceTier ?? null,
+            flexRequested: Boolean(apiMetrics?.flexRequested),
             isFlex: Boolean(apiMetrics?.isFlex),
         });
     } catch (error) {
@@ -1023,6 +1046,8 @@ async function handleGenerationStopped() {
             cacheWriteInput: captured?.cacheWriteInput || 0,
             cost: captured?.cost ?? null,
             upstreamProvider: captured?.upstreamProvider || null,
+            serviceTier: captured?.serviceTier ?? null,
+            flexRequested: Boolean(captured?.flexRequested),
             isFlex: Boolean(captured?.isFlex),
         });
     } catch (error) {
@@ -1065,6 +1090,8 @@ async function handleImpersonateReady(text) {
             cacheWriteInput: captured?.cacheWriteInput || 0,
             cost: captured?.cost ?? null,
             upstreamProvider: captured?.upstreamProvider || null,
+            serviceTier: captured?.serviceTier ?? null,
+            flexRequested: Boolean(captured?.flexRequested),
             isFlex: Boolean(captured?.isFlex),
         });
     } catch (error) {
@@ -1095,6 +1122,8 @@ async function flushQuietGeneration() {
                 cacheWriteInput: captured?.cacheWriteInput || 0,
                 cost: captured?.cost ?? null,
                 upstreamProvider: captured?.upstreamProvider || null,
+                serviceTier: captured?.serviceTier ?? null,
+                flexRequested: Boolean(captured?.flexRequested),
                 isFlex: Boolean(captured?.isFlex),
             });
         }
@@ -1165,6 +1194,8 @@ function patchBackgroundGenerations() {
                             cacheWriteInput: captured?.cacheWriteInput || 0,
                             cost: captured?.cost ?? null,
                             upstreamProvider: captured?.upstreamProvider || null,
+                            serviceTier: captured?.serviceTier ?? null,
+                            flexRequested: Boolean(captured?.flexRequested),
                             isFlex: Boolean(captured?.isFlex),
                         });
                     }
