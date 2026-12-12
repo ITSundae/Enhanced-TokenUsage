@@ -57,6 +57,18 @@ test('applyOpenRouterFlexToPayload prepends /flex tier slugs for explicit provid
     assert.equal(alreadyExpanded.modified, false);
     assert.deepEqual(alreadyExpanded.body.provider.order, ['deepinfra/flex', 'DeepInfra']);
 
+    // Expands SillyTavern's frontend array shape: `provider: ['DeepInfra']` + `allow_fallbacks: false`
+    const withProviderArray = applyOpenRouterFlexToPayload({
+        chat_completion_source: 'openrouter',
+        model: 'z-ai/glm-4.7',
+        provider: ['DeepInfra'],
+        allow_fallbacks: false,
+    }, true);
+    assert.equal(withProviderArray.modified, true);
+    assert.equal(withProviderArray.body.model, 'z-ai/glm-4.7:floor');
+    assert.deepEqual(withProviderArray.body.provider, ['deepinfra/flex', 'DeepInfra']);
+    assert.equal(withProviderArray.body.allow_fallbacks, false);
+
     // Expands SillyTavern openrouter_providers array and multi-word provider names
     const withStProviders = applyOpenRouterFlexToPayload({
         chat_completion_source: 'openrouter',

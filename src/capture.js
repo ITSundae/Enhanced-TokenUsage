@@ -97,7 +97,15 @@ export function applyOpenRouterFlexToPayload(parsedBody, openRouterFlex) {
         // Prepending "<slug>/flex" before each base provider lets OpenRouter try that
         // provider's Flex tier first while falling back to the same provider's standard
         // endpoint if Flex is unsupported or at capacity (preserving allow_fallbacks: false).
-        if (parsedBody.provider && typeof parsedBody.provider === 'object') {
+        // Note: SillyTavern's frontend sends `provider` as an Array (e.g. ['DeepInfra']),
+        // which the ST backend wraps into `{ order: [...], allow_fallbacks }`.
+        if (Array.isArray(parsedBody.provider) && parsedBody.provider.length > 0) {
+            const expanded = expandProviderListWithFlex(parsedBody.provider);
+            if (expanded.modified) {
+                nextBody.provider = expanded.list;
+                modified = true;
+            }
+        } else if (parsedBody.provider && typeof parsedBody.provider === 'object') {
             let providerModified = false;
             const nextProvider = { ...parsedBody.provider };
 
@@ -118,6 +126,14 @@ export function applyOpenRouterFlexToPayload(parsedBody, openRouterFlex) {
 
             if (providerModified) {
                 nextBody.provider = nextProvider;
+                modified = true;
+            }
+        }
+
+        if (Array.isArray(parsedBody.providers) && parsedBody.providers.length > 0) {
+            const expanded = expandProviderListWithFlex(parsedBody.providers);
+            if (expanded.modified) {
+                nextBody.providers = expanded.list;
                 modified = true;
             }
         }
