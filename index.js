@@ -543,17 +543,9 @@ function recordUsage(inputTokens, outputTokens, _chatId = null, modelId = null, 
 
     let isFlex = Boolean(metadata?.isFlex);
     if (source === 'openrouter' && (metadata?.serviceTier !== undefined || metadata?.flexRequested !== undefined)) {
-        const priceInfo = compositeKey ? resolveCompositePrice(compositeKey, settings) : null;
         isFlex = resolveFlexFlag(
-            {
-                serviceTier: metadata?.serviceTier ?? null,
-                cost: costNum,
-                input: inputNum,
-                cachedInput: cachedNum,
-                output: outputNum,
-            },
+            { serviceTier: metadata?.serviceTier ?? null },
             { flexRequested: Boolean(metadata?.flexRequested) },
-            priceInfo,
         );
     }
 

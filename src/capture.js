@@ -180,51 +180,17 @@ export function applyOpenRouterFlexToPayload(parsedBody, openRouterFlex) {
 /**
  * Determine whether a completed response was served on the Flex tier.
  * - If the API explicitly reports `service_tier` (e.g. "flex" or "default"), trust it.
- * - If `service_tier` is omitted (common in streaming SSE responses), optionally
- *   verify against API-reported cost when distinct Standard vs. Flex rates are known;
- *   otherwise fall back to whether Flex was requested on the outbound payload.
- * @param {{ serviceTier?: string|null, cost?: number|null, input?: number|null, cachedInput?: number, output?: number|null }|null} extracted
+ * - If `service_tier` is omitted (common in streaming SSE responses), fall back to
+ *   whether Flex was requested on the outbound payload.
+ * @param {{ serviceTier?: string|null }|null} extracted
  * @param {{ flexRequested?: boolean }|null} [requestMeta]
- * @param {{ resolved?: boolean, in?: number, cacheRead?: number, out?: number, flexIn?: number, flexCacheRead?: number, flexOut?: number }|null} [priceInfo]
  * @returns {boolean}
  */
-export function resolveFlexFlag(extracted, requestMeta = null, priceInfo = null) {
+export function resolveFlexFlag(extracted, requestMeta = null) {
     if (extracted && typeof extracted.serviceTier === 'string' && extracted.serviceTier.trim()) {
         return extracted.serviceTier.trim().toLowerCase() === 'flex';
     }
-
-    if (!requestMeta?.flexRequested) {
-        return false;
-    }
-
-    // When streaming SSE omits service_tier, cross-check API-reported cost against
-    // known Standard vs. Flex rates if distinct Flex rates are available.
-    const apiCost = extracted?.cost;
-    const input = extracted?.input;
-    const output = extracted?.output;
-    if (
-        priceInfo?.resolved &&
-        Number.isFinite(apiCost) && apiCost > 0 &&
-        Number.isFinite(input) && input >= 0 &&
-        Number.isFinite(output) && output >= 0 &&
-        (input + output) > 0 &&
-        Number.isFinite(priceInfo.in) && Number.isFinite(priceInfo.out) &&
-        Number.isFinite(priceInfo.flexIn) && Number.isFinite(priceInfo.flexOut) &&
-        (priceInfo.flexIn !== priceInfo.in || priceInfo.flexOut !== priceInfo.out)
-    ) {
-        const cached = Math.min(input, Math.max(0, extracted?.cachedInput || 0));
-        const uncached = Math.max(0, input - cached);
-        const stdCache = priceInfo.cacheRead ?? priceInfo.in;
-        const flexCache = priceInfo.flexCacheRead ?? priceInfo.flexIn;
-
-        const expectedStd = (uncached * priceInfo.in + cached * stdCache + output * priceInfo.out) / 1_000_000;
-        const expectedFlex = (uncached * priceInfo.flexIn + cached * flexCache + output * priceInfo.flexOut) / 1_000_000;
-        if (Math.abs(expectedStd - expectedFlex) > 1e-9) {
-            return Math.abs(apiCost - expectedFlex) <= Math.abs(apiCost - expectedStd);
-        }
-    }
-
-    return true;
+    return Boolean(requestMeta?.flexRequested);
 }
 
 /**
@@ -448,6 +414,19 @@ async function consumeClonedResponse(clonedResponse, requestMeta) {
         };
 
         latestCapturedBatch = batch;
+        if (typeof console !== 'undefined' && typeof console.debug === 'function') {
+            console.debug('[Token Usage Tracker] Captured generation:', {
+                source: batch.source,
+                model: batch.model,
+                upstreamProvider: batch.upstreamProvider,
+                serviceTier: batch.serviceTier,
+                flexRequested: batch.flexRequested,
+                isFlex: batch.isFlex,
+                cost: batch.cost,
+                input: batch.input,
+                output: batch.output,
+            });
+        }
         return batch;
     } catch {
         return null;
