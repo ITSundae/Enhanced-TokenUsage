@@ -4,7 +4,7 @@
 
 export const EXTENSION_NAME = 'token-usage-tracker';
 export const EXTENSION_DISPLAY_NAME = 'Token Usage Tracker';
-export const EXTENSION_VERSION = '2.4.0';
+export const EXTENSION_VERSION = '2.4.1';
 
 export const DEFAULT_OPTIONS = {
     openRouterFlex: false,
@@ -106,6 +106,22 @@ export const SOURCE_METADATA = {
     tabby: { label: 'TabbyAPI', modelsDevId: null, badgeColor: '#78716c' },
     unknown: { label: 'Unknown', modelsDevId: null, badgeColor: '#64748b' },
 };
+
+/**
+ * Local / free Text Completion backends and placeholder slugs excluded from
+ * the paid API Provider Quota dropdown.
+ */
+export const QUOTA_EXCLUDED_SOURCES = new Set([
+    'kobold',
+    'koboldhorde',
+    'horde',
+    'textgenerationwebui',
+    'llamacpp',
+    'ollama',
+    'vllm',
+    'tabby',
+    'unknown',
+]);
 
 /**
  * Normalize a provider/source slug.

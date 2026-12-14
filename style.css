@@ -655,7 +655,9 @@
 .tut-mini-select select,
 .tut-quota-provider-select,
 .tut-quota-period-select,
-.tut-quota-alert-select {
+.tut-quota-alert-select,
+.tut-quota-tz-select,
+.tut-quota-weekday-select {
   font-size: 13px;
   padding: 4px 8px;
   border-radius: 5px;
@@ -787,8 +789,22 @@
 
 .tut-quota-table {
   width: 100%;
+  min-width: 580px;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 12.5px;
+}
+
+.tut-quota-col-provider {
+  width: 112px;
+  max-width: 112px;
+}
+
+.tut-quota-col-quota,
+.tut-quota-col-window,
+.tut-quota-col-period,
+.tut-quota-col-alert {
+  width: auto;
 }
 
 .tut-quota-table thead th {
@@ -796,14 +812,12 @@
   font-size: 12px;
   font-weight: 700;
   opacity: 0.82;
-  padding: 6px 6px;
+  padding: 6px 5px;
   border-bottom: 1px solid var(--SmartThemeBorderColor);
   background: rgba(0, 0, 0, 0.2);
   white-space: nowrap;
-}
-
-.tut-quota-table thead th.tut-quota-col-alert {
-  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .tut-quota-entry + .tut-quota-entry tr:first-child td {
@@ -825,20 +839,26 @@
   padding-bottom: 6px;
 }
 
-.tut-quota-entry tr:first-child td[rowspan="2"] {
-  padding-top: 6px;
-  padding-bottom: 6px;
-}
-
 .tut-quota-cell-provider {
-  white-space: nowrap;
-  width: 1%;
+  max-width: 112px;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
-.tut-quota-provider-cell {
-  display: inline-flex;
+.tut-quota-provider-name {
+  display: block;
+  font-weight: 600;
+  font-size: 13px;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+.tut-quota-remove-wrap {
+  display: flex;
   align-items: center;
-  gap: 5px;
+  min-height: 24px;
+  max-width: 100%;
 }
 
 .tut-quota-remove-btn {
@@ -861,65 +881,110 @@
 
 .tut-quota-remove-btn:hover {
   opacity: 1;
-  color: #ff6b6b;
-  border-color: rgba(239, 68, 68, 0.55);
-  background: rgba(239, 68, 68, 0.14);
+  color: var(--tut-reset-all-color, #ff4d2e);
+  border-color: color-mix(in srgb, var(--tut-reset-all-color, #ff4d2e) 55%, var(--SmartThemeBorderColor));
+  background: color-mix(in srgb, var(--tut-reset-all-color, #ff4d2e) 14%, transparent);
 }
 
-.tut-quota-provider-name {
-  font-weight: 600;
-  font-size: 13px;
+.tut-quota-delete-confirm {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  max-width: 100%;
 }
 
-.tut-quota-cell-quota {
-  min-width: 118px;
-}
-
-.tut-quota-cell-window {
-  min-width: 62px;
-  width: 74px;
-}
-
-.tut-quota-cell-period,
-.tut-quota-cell-alert {
-  width: 1%;
+.tut-quota-confirm-btn {
+  padding: 2px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--tut-reset-all-color, #ff4d2e);
+  background: color-mix(in srgb, var(--tut-reset-all-color, #ff4d2e) 16%, transparent);
+  color: var(--tut-reset-all-color, #ff4d2e);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  cursor: pointer;
   white-space: nowrap;
 }
 
+.tut-quota-confirm-btn:disabled {
+  opacity: 0.68;
+  cursor: not-allowed;
+}
+
+.tut-quota-confirm-btn:not(:disabled):hover {
+  background: color-mix(in srgb, var(--tut-reset-all-color, #ff4d2e) 28%, transparent);
+}
+
+.tut-quota-cancel-btn {
+  padding: 2px 4px;
+  border-radius: 4px;
+  border: 1px solid var(--SmartThemeBorderColor);
+  background: rgba(0, 0, 0, 0.22);
+  color: var(--SmartThemeBodyColor);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tut-quota-cancel-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.tut-quota-cell-quota,
+.tut-quota-cell-window,
+.tut-quota-cell-period,
 .tut-quota-cell-alert {
-  text-align: center;
+  min-width: 0;
 }
 
 .tut-quota-input-box {
+  width: 100%;
+  min-width: 0;
   padding: 3px 6px;
   gap: 3px;
 }
 
 .tut-quota-input-box input[type="number"] {
-  min-width: 50px;
+  min-width: 0;
+  width: 0;
+  flex: 1 1 auto;
   font-size: 12.5px;
 }
 
 .tut-quota-window-box input[type="number"] {
-  min-width: 46px;
+  min-width: 0;
   text-align: center;
 }
 
-.tut-quota-window-box.is-disabled {
-  opacity: 0.42;
-  background: rgba(0, 0, 0, 0.12);
-}
-
-.tut-quota-window-box.is-disabled input[type="number"] {
-  cursor: not-allowed;
+.tut-quota-win-selects {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
 }
 
 .tut-quota-period-select,
-.tut-quota-alert-select {
-  width: auto;
+.tut-quota-alert-select,
+.tut-quota-tz-select,
+.tut-quota-weekday-select {
+  width: 100%;
+  min-width: 0;
   max-width: 100%;
-  font-size: 12.5px;
-  padding: 3px 6px;
+  font-size: 12px;
+  padding: 3px 4px;
+}
+
+.tut-quota-win-weekly .tut-quota-tz-select {
+  flex: 1.15 1 0;
+}
+
+.tut-quota-win-weekly .tut-quota-weekday-select {
+  flex: 0.95 1 0;
 }
 
 .tut-promo-date-row {

@@ -19,10 +19,11 @@ import {
     createResetAllCountdown,
     formatCacheHitPct,
     getAvailableQuotaProviders,
+    hasPopulatedQuotaFields,
     pickAposematicResetColor,
     reconcilePeriodTotals,
 } from '../src/ui.js';
-import { getAllEnabledQuotaSnapshots, getEnabledProviderQuotas } from '../src/provider-quota.js';
+import { createDefaultProviderQuotaConfig, getAllEnabledQuotaSnapshots, getEnabledProviderQuotas } from '../src/provider-quota.js';
 import { addBucketUsage, createEmptyBucket } from '../storage.js';
 
 test('DEFAULT_DISPLAY_SETTINGS enables Session and Today by default and includes This Year', () => {
@@ -384,14 +385,34 @@ test('Batch 2 (F-05) add-provider bar, empty & populated quota table, Cost Table
     assert.ok(idxPeriodsStack > 0 && idxCostStatus > idxPeriodsStack && idxCostStatus < idxConfig);
     assert.match(html, /data-tut="cost-tables-quota-status"[^>]*style="display:none;"/);
 
-    // Provider options helper disables already-added providers without adding "(active)"
-    const providers = getAvailableQuotaProviders();
+    // Provider options helper filters out local/non-quota backends & aliases and disables already-added providers
+    const providers = getAvailableQuotaProviders({
+        byModel: {
+            'ollama::llama3': {},
+            'llamacpp::mistral': {},
+            'kobold::model': {},
+            'koboldhorde::model': {},
+            'horde::model': {},
+            'textgenerationwebui::model': {},
+            'vllm::qwen': {},
+            'tabby::exl2': {},
+            'unknown::x': {},
+        },
+    });
     assert.ok(providers.some(p => p.source === 'openrouter' && p.label === 'OpenRouter'));
+    assert.ok(providers.some(p => p.source === 'novel' && p.label === 'NovelAI'));
+    assert.ok(providers.some(p => p.source === 'electronhub' && p.label === 'ElectronHub'));
+    for (const excluded of ['kobold', 'koboldhorde', 'horde', 'textgenerationwebui', 'llamacpp', 'ollama', 'vllm', 'tabby', 'unknown', 'anthropic', 'workersai']) {
+        assert.equal(providers.some(p => p.source === excluded), false, `Expected ${excluded} to be excluded`);
+    }
+    for (const excludedLabel of ['AI Horde', 'Ollama', 'KoboldAI', 'llama.cpp', 'vLLM', 'TabbyAPI', 'TextGen WebUI', 'Unknown']) {
+        assert.equal(providers.some(p => p.label === excludedLabel), false, `Expected label ${excludedLabel} to be excluded`);
+    }
     const optsHtml = buildQuotaProviderOptionsHtml(providers, new Set(['openrouter']));
     assert.match(optsHtml, /<option value="openrouter" disabled>OpenRouter<\/option>/);
     assert.doesNotMatch(optsHtml, /\(active\)/i);
 
-    // Populated 5-column table with 2-row merged entries
+    // Populated 5-column table with Row 1 ({provider} + Alert Window) & Row 2 (× + 3s confirm) alignment
     const sampleSettings = {
         providerQuotas: {
             openrouter: {
@@ -430,24 +451,30 @@ test('Batch 2 (F-05) add-provider bar, empty & populated quota table, Cost Table
 
     assert.doesNotMatch(tableHtml, /\sid\s*=/i);
     assert.doesNotMatch(tableHtml, /legacy\s*subscri/i);
+    assert.doesNotMatch(tableHtml, /rowspan="2"/);
+    assert.match(tableHtml, /<colgroup>[\s\S]*<col class="tut-quota-col-provider">[\s\S]*<col class="tut-quota-col-quota">[\s\S]*<col class="tut-quota-col-window">[\s\S]*<col class="tut-quota-col-period">[\s\S]*<col class="tut-quota-col-alert">[\s\S]*<\/colgroup>/);
     assert.match(tableHtml, /<th[^>]*class="tut-quota-col-provider"[^>]*><\/th>/);
     assert.match(tableHtml, /<th[^>]*>Quota<\/th>/);
     assert.match(tableHtml, /<th[^>]*>Window<\/th>/);
     assert.match(tableHtml, /<th[^>]*>Period<\/th>/);
     assert.match(tableHtml, /<th[^>]*>Alert Window<\/th>/);
 
-    // Col 1 & Col 5 rowspan="2", remove '×', '$', 'USD', 'requests', 'Not Set', and Period options
-    assert.match(tableHtml, /<td rowspan="2" class="tut-quota-cell-provider">[\s\S]*data-tut-quota-remove="openrouter"[^>]*>×<\/button>[\s\S]*OpenRouter/);
-    assert.match(tableHtml, /<td rowspan="2" class="tut-quota-cell-alert">[\s\S]*<option value="90" selected>90%<\/option>/);
+    // Row 1 (Spend) holds {provider} name in Col 1 and Alert Window dropdown in Col 5
+    assert.match(tableHtml, /<tbody class="tut-quota-entry" data-tut-quota-row="openrouter"[^>]*>[\s\S]*<tr class="tut-quota-row-spend">[\s\S]*<td class="tut-quota-cell-provider">[\s\S]*OpenRouter[\s\S]*<td class="tut-quota-cell-alert">[\s\S]*<option value="90" selected>90%<\/option>[\s\S]*<\/tr>/);
+    // Row 2 (Requests) holds × button + hidden 3s aposematic delete confirmation in Col 1 and empty Col 5
+    assert.match(tableHtml, /<tr class="tut-quota-row-requests">[\s\S]*<td class="tut-quota-cell-remove">[\s\S]*data-tut-quota-remove="openrouter"[^>]*>×<\/button>[\s\S]*data-tut-quota-confirm-bar="openrouter"[^>]*style="display:none;"[\s\S]*data-tut-quota-confirm="openrouter"[^>]*disabled[^>]*>3s<\/button>[\s\S]*data-tut-quota-cancel="openrouter"[^>]*>Cancel<\/button>[\s\S]*<td class="tut-quota-cell-alert-empty"><\/td>[\s\S]*<\/tr>/);
+
     assert.match(tableHtml, /placeholder="Not Set"/);
     assert.match(tableHtml, /<span class="tut-price-prefix" aria-hidden="true">\$<\/span>[\s\S]*data-tut-quota-field="spendLimitUsd"[\s\S]*<span class="tut-price-suffix" aria-hidden="true">USD<\/span>/);
     assert.match(tableHtml, /data-tut-quota-field="requestLimit"[\s\S]*<span class="tut-price-suffix" aria-hidden="true">requests<\/span>/);
     assert.match(tableHtml, />Rolling Hours</);
     assert.match(tableHtml, />Rolling Days</);
-    assert.match(tableHtml, />Daily \(UTC\)</);
-    assert.match(tableHtml, />Daily \(Local\)</);
-    // Daily modes disable/mute the Window input box
-    assert.match(tableHtml, /tut-quota-window-box is-disabled" data-tut-quota-win-wrap="requests"[\s\S]*data-tut-quota-field="requestWindowValue"[^>]*disabled/);
+    assert.match(tableHtml, />Daily</);
+    assert.match(tableHtml, />Weekly</);
+    assert.doesNotMatch(tableHtml, />Daily \(UTC\)</);
+    assert.doesNotMatch(tableHtml, />Daily \(Local\)</);
+    // Daily mode swaps Window cell into compact Timezone dropdown (preserving migrated 'local' for Chutes)
+    assert.match(tableHtml, /data-tut-quota-row="chutes"[\s\S]*data-tut-quota-win-cell="requests" data-tut-quota-win-kind="daily"[\s\S]*data-tut-quota-field="requestWindowTz"[\s\S]*<option value="local" selected>Local<\/option>/);
 
     // Cost Tables quota status summary
     assert.equal(buildCostTablesQuotaStatusHtml([]), '');
@@ -457,6 +484,100 @@ test('Batch 2 (F-05) add-provider bar, empty & populated quota table, Cost Table
     assert.match(statusHtml, /OpenRouter:/);
     assert.match(statusHtml, /\$12\.50 \/ \$25\.00 \(50%\)/);
     assert.match(statusHtml, /2 \/ 500 requests \(0%\)/);
+    assert.match(statusHtml, /Requests: Daily \(UTC\)/);
     assert.match(statusHtml, /Chutes:/);
     assert.match(statusHtml, /No limits set/);
+});
+
+test('F-05b & F-11: Weekly [Timezone] before [Weekday] ordering, CSS column caps, and 3s aposematic delete confirmation hold', () => {
+    const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+
+    // Column 1 max-width ~112px with clean wrapping, table-layout: fixed, and aposematic delete confirm styling
+    assert.match(css, /\.tut-quota-table\s*\{[^}]*table-layout:\s*fixed;/);
+    assert.match(css, /\.tut-quota-col-provider\s*\{[^}]*width:\s*112px;[^}]*max-width:\s*112px;/);
+    assert.match(css, /\.tut-quota-cell-provider\s*\{[^}]*max-width:\s*112px;[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*break-word;/);
+    assert.match(css, /\.tut-quota-confirm-btn\s*\{[^}]*var\(--tut-reset-all-color/);
+
+    // Freshly added blank row has Not Set and hasPopulatedQuotaFields === false
+    const blankRowCfg = { ...createDefaultProviderQuotaConfig(), enabled: true };
+    assert.equal(hasPopulatedQuotaFields(blankRowCfg), false);
+    const blankHtml = buildQuotaTableHtml([{ source: 'makersuite', label: 'Google AI Studio', config: blankRowCfg }]);
+    assert.match(blankHtml, /<span class="tut-quota-provider-name" title="Google AI Studio">Google AI Studio<\/span>/);
+    assert.match(blankHtml, /data-tut-quota-field="spendLimitUsd"[^>]*placeholder="Not Set" value=""/);
+    assert.match(blankHtml, /data-tut-quota-field="spendWindowValue"[^>]*placeholder="Not Set" value=""/);
+    assert.match(blankHtml, /data-tut-quota-field="requestLimit"[^>]*placeholder="Not Set" value=""/);
+
+    // Weekly mode renders [Timezone] strictly before [Weekday] inside Window cell
+    const nanoSettings = {
+        providerQuotas: {
+            nanogpt: {
+                enabled: true,
+                alertStartPct: 75,
+                spendLimitUsd: 15,
+                spendWindowMode: 'weekly',
+                spendWindowTz: 'America/Los_Angeles',
+                spendResetWeekday: 5,
+                requestLimit: 2000,
+                requestWindowMode: 'weekly',
+                requestWindowTz: 'UTC',
+                requestResetWeekday: 1,
+            },
+        },
+    };
+    assert.equal(hasPopulatedQuotaFields(nanoSettings.providerQuotas.nanogpt), true);
+    const nanoEntries = getEnabledProviderQuotas(nanoSettings.providerQuotas);
+    const nanoHtml = buildQuotaTableHtml(nanoEntries);
+
+    const spendWinStart = nanoHtml.indexOf('data-tut-quota-win-cell="spend"');
+    const spendTzIdx = nanoHtml.indexOf('data-tut-quota-field="spendWindowTz"', spendWinStart);
+    const spendWdIdx = nanoHtml.indexOf('data-tut-quota-field="spendResetWeekday"', spendWinStart);
+    const spendPeriodIdx = nanoHtml.indexOf('data-tut-quota-field="spendWindowMode"', spendWinStart);
+    assert.ok(spendWinStart > 0 && spendTzIdx > spendWinStart && spendWdIdx > spendTzIdx && spendPeriodIdx > spendWdIdx);
+    assert.match(nanoHtml, /data-tut-quota-field="spendWindowTz"[\s\S]*<option value="America\/Los_Angeles" selected>PT<\/option>/);
+    assert.match(nanoHtml, /data-tut-quota-field="spendResetWeekday"[\s\S]*<option value="5" selected>Fri<\/option>/);
+
+    const reqWinStart = nanoHtml.indexOf('data-tut-quota-win-cell="requests"');
+    const reqTzIdx = nanoHtml.indexOf('data-tut-quota-field="requestWindowTz"', reqWinStart);
+    const reqWdIdx = nanoHtml.indexOf('data-tut-quota-field="requestResetWeekday"', reqWinStart);
+    const reqPeriodIdx = nanoHtml.indexOf('data-tut-quota-field="requestWindowMode"', reqWinStart);
+    assert.ok(reqWinStart > 0 && reqTzIdx > reqWinStart && reqWdIdx > reqTzIdx && reqPeriodIdx > reqWdIdx);
+    assert.match(nanoHtml, /data-tut-quota-field="requestWindowTz"[\s\S]*<option value="UTC" selected>UTC<\/option>/);
+    assert.match(nanoHtml, /data-tut-quota-field="requestResetWeekday"[\s\S]*<option value="1" selected>Mon<\/option>/);
+
+    // 3s aposematic delete countdown flow mirrors createResetAllCountdown (3s -> 2s -> 1s -> Confirm)
+    let tickCb = null;
+    let deleted = 0;
+    const labelLog = [];
+    const deleteCountdown = createResetAllCountdown({
+        durationSec: 3,
+        setIntervalFn: (fn) => {
+            tickCb = fn;
+            return 7;
+        },
+        clearIntervalFn: () => {},
+        onStateChange: (st) => {
+            if (st.active) {
+                labelLog.push(st.ready ? 'Confirm' : `${st.remaining}s`);
+            }
+        },
+        onConfirm: () => {
+            deleted++;
+        },
+    });
+    deleteCountdown.start();
+    assert.equal(deleteCountdown.confirm(), false);
+    tickCb();
+    assert.equal(deleteCountdown.confirm(), false);
+    tickCb();
+    assert.equal(deleteCountdown.confirm(), false);
+    tickCb();
+    assert.deepEqual(labelLog, ['3s', '2s', '1s', 'Confirm']);
+    assert.equal(deleteCountdown.confirm(), true);
+    assert.equal(deleted, 1);
+
+    // Cost Tables status tooltip includes Weekly (UTC Mon)
+    const nanoSnaps = getAllEnabledQuotaSnapshots(nanoSettings, new Date('2026-12-14T10:00:00Z'));
+    const nanoStatusHtml = buildCostTablesQuotaStatusHtml(nanoSnaps);
+    assert.match(nanoStatusHtml, /Weekly \(UTC Mon\)/);
+    assert.match(nanoStatusHtml, /Weekly \(PT Fri\)/);
 });
