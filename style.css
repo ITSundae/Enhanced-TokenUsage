@@ -982,6 +982,8 @@
 
 .tut-quota-input-box input[type="number"]::placeholder {
   color: transparent;
+  opacity: 0;
+  text-shadow: none;
 }
 
 .tut-quota-input-box:has(input[type="number"]:placeholder-shown)::after {
