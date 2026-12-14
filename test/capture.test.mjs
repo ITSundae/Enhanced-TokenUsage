@@ -2,8 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     applyOpenRouterFlexToPayload,
+    consumeClonedResponse,
+    consumeSseStream,
     extractUsageFromPayload,
+    getLastCapture,
     parseSSEUsage,
+    resetCaptureState,
     resolveFlexFlag,
 } from '../src/capture.js';
 
@@ -179,4 +183,75 @@ test('parseSSEUsage extracts final trailing usage, provider, and cost from SSE s
     assert.equal(parsed.cachedInput, 4200);
     assert.equal(parsed.output, 120);
     assert.equal(parsed.cost, 0.00091);
+});
+
+test('consumeClonedResponse resolves SSE stream immediately on [DONE] without waiting for HTTP EOF', async () => {
+    resetCaptureState();
+    const encoder = new TextEncoder();
+
+    // Deliberately never call controller.close() to simulate a keep-alive SSE stream
+    const stream = new ReadableStream({
+        start(controller) {
+            controller.enqueue(encoder.encode(
+                'data: {"id":"1","provider":"DeepInfra","model":"z-ai/glm-4.7-20251222","choices":[{"delta":{"content":"Hi"}}]}\n\n',
+            ));
+            controller.enqueue(encoder.encode(
+                'data: {"id":"1","provider":"DeepInfra","service_tier":"flex","choices":[],"usage":{"prompt_tokens":24018,"completion_tokens":2475,"total_tokens":26493,"cost":0.011039252,"completion_tokens_details":{"reasoning_tokens":1546}}}\n\n',
+            ));
+            controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        },
+    });
+
+    const response = new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+    });
+
+    const batch = await consumeClonedResponse(response, {
+        source: 'openrouter',
+        model: 'z-ai/glm-4.7',
+        flexRequested: true,
+    });
+
+    assert.ok(batch);
+    assert.equal(batch.captureMode, 'sse-stream');
+    assert.equal(batch.sawDone, true);
+    assert.equal(batch.hasTokenCounts, true);
+    assert.equal(batch.input, 24018);
+    assert.equal(batch.output, 2475);
+    assert.equal(batch.reasoningTokens, 1546);
+    assert.equal(batch.cost, 0.011039252);
+    assert.equal(batch.upstreamProvider, 'DeepInfra');
+    assert.equal(batch.serviceTier, 'flex');
+    assert.equal(batch.isFlex, true);
+
+    const last = getLastCapture();
+    assert.ok(last);
+    assert.equal(last.input, 24018);
+    assert.equal(last.isFlex, true);
+});
+
+test('consumeSseStream preserves parsed usage & provider metadata when stream aborts mid-flight', async () => {
+    const encoder = new TextEncoder();
+    let step = 0;
+    const stream = new ReadableStream({
+        pull(controller) {
+            if (step === 0) {
+                step++;
+                controller.enqueue(encoder.encode(
+                    'data: {"id":"1","provider":"DeepInfra","choices":[],"usage":{"prompt_tokens":12000,"completion_tokens":900,"cost":0.0051}}\n\n',
+                ));
+            } else {
+                controller.error(new Error('AbortError'));
+            }
+        },
+    });
+
+    const res = await consumeSseStream(stream);
+    assert.equal(res.aborted, true);
+    assert.ok(res.extracted);
+    assert.equal(res.extracted.input, 12000);
+    assert.equal(res.extracted.output, 900);
+    assert.equal(res.extracted.cost, 0.0051);
+    assert.equal(res.extracted.upstreamProvider, 'DeepInfra');
 });

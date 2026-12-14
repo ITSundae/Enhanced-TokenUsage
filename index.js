@@ -43,12 +43,20 @@ import {
 import {
     computeQuickPeriodSummary,
     evaluateBucketFinancials,
+    formatRefreshSummaryToast,
     migrateLegacyPriceAndColorMaps,
     refreshAllPricing,
     resolveCompositePrice,
     sanitizePriceEntry,
 } from './src/pricing.js';
-import { awaitLatestCapture, extractUsageFromPayload, installFetchTap, resetCaptureState, resolveFlexFlag } from './src/capture.js';
+import {
+    awaitLatestCapture,
+    extractUsageFromPayload,
+    getLastCapture,
+    installFetchTap,
+    resetCaptureState,
+    resolveFlexFlag,
+} from './src/capture.js';
 import {
     addBucketUsage,
     buildUsageCsv,
@@ -809,11 +817,8 @@ async function handleRefreshPricing() {
         });
         saveSettings();
         eventSource.emit('tokenUsageUpdated', getUsageStats());
-        const lockedNote = summary.lockedSkippedCount > 0
-            ? ` (${summary.lockedSkippedCount} locked kept)`
-            : '';
         globalThis.toastr?.success?.(
-            `Updated ${summary.updatedCount} tracked models via ${summary.sourcesSucceeded.join(' + ')}${lockedNote}.`,
+            formatRefreshSummaryToast(summary),
             'Pricing Synced',
         );
         return summary;
@@ -835,6 +840,7 @@ let pendingSource = null;
 let preContinueTokenCount = 0;
 let isQuietGeneration = false;
 let isTrackingBackground = false;
+let isRecordingPendingTurn = false;
 
 async function countInputTokens(generateData) {
     let inputTokens = 0;
@@ -950,15 +956,18 @@ async function resolveCapturedApiMetrics(message) {
 
 async function handleMessageReceived(messageIndex, type) {
     if (['command', 'first_message'].includes(type)) return;
-    if (!pendingInputTokensPromise) return;
+    if (!pendingInputTokensPromise || isRecordingPendingTurn) return;
 
+    isRecordingPendingTurn = true;
     try {
         const context = getContext();
         const message = context.chat[messageIndex];
-        if (!message || !message.mes) return;
-
         const apiMetrics = await resolveCapturedApiMetrics(message);
         const hasApiTokens = Boolean(apiMetrics && apiMetrics.input !== null && apiMetrics.output !== null);
+        const hasMessageContent = Boolean(message && (message.mes || message.extra?.reasoning));
+
+        // Allow reasoning-only / cut-off <think> replies (empty message.mes with reasoning or API usage)
+        if (!hasMessageContent && !hasApiTokens) return;
 
         let inputTokens;
         let outputTokens;
@@ -969,11 +978,11 @@ async function handleMessageReceived(messageIndex, type) {
             pendingInputTokensPromise.catch(() => {});
         } else {
             inputTokens = await pendingInputTokensPromise;
-            if (typeof message.extra?.token_count === 'number') {
+            if (typeof message?.extra?.token_count === 'number') {
                 outputTokens = message.extra.token_count;
             } else {
-                outputTokens = await countTokens(message.mes);
-                if (message.extra?.reasoning) {
+                outputTokens = message?.mes ? await countTokens(message.mes) : 0;
+                if (message?.extra?.reasoning) {
                     outputTokens += await countTokens(message.extra.reasoning);
                 }
             }
@@ -1006,11 +1015,14 @@ async function handleMessageReceived(messageIndex, type) {
         pendingModelId = null;
         pendingSource = null;
         preContinueTokenCount = 0;
+    } finally {
+        isRecordingPendingTurn = false;
     }
 }
 
 async function handleGenerationStopped() {
-    if (!pendingInputTokensPromise) return;
+    if (!pendingInputTokensPromise || isRecordingPendingTurn) return;
+    isRecordingPendingTurn = true;
     try {
         let outputTokens = 0;
         if (streamingProcessor) {
@@ -1048,7 +1060,64 @@ async function handleGenerationStopped() {
         pendingModelId = null;
         pendingSource = null;
         preContinueTokenCount = 0;
+    } finally {
+        isRecordingPendingTurn = false;
     }
+}
+
+/**
+ * Safety-net handler for GENERATION_ENDED: catches streaming generations that
+ * finish ("Streaming request finished") while cut off inside <think> reasoning
+ * without firing MESSAGE_RECEIVED or GENERATION_STOPPED.
+ */
+function handleGenerationEnded() {
+    if (!pendingInputTokensPromise || isQuietGeneration) return;
+    setTimeout(async () => {
+        if (!pendingInputTokensPromise || isQuietGeneration || isRecordingPendingTurn) return;
+        isRecordingPendingTurn = true;
+        try {
+            const captured = await awaitLatestCapture(1500);
+            let outputTokens = captured?.output ?? 0;
+            if (captured?.output === null && streamingProcessor) {
+                if (streamingProcessor.result) {
+                    outputTokens += await countTokens(streamingProcessor.result);
+                }
+                if (streamingProcessor.reasoningHandler?.reasoning) {
+                    outputTokens += await countTokens(streamingProcessor.reasoningHandler.reasoning);
+                }
+            }
+
+            const inputTokens = captured?.input ?? await pendingInputTokensPromise;
+            const modelId = captured?.model || pendingModelId;
+            const source = captured?.source || pendingSource || getActiveSourceInfo().source;
+
+            pendingInputTokensPromise = null;
+            pendingModelId = null;
+            pendingSource = null;
+            preContinueTokenCount = 0;
+
+            if (inputTokens > 0 || outputTokens > 0) {
+                recordUsage(inputTokens, outputTokens, null, modelId, {
+                    source,
+                    cachedInput: captured?.cachedInput || 0,
+                    cacheWriteInput: captured?.cacheWriteInput || 0,
+                    cost: captured?.cost ?? null,
+                    upstreamProvider: captured?.upstreamProvider || null,
+                    serviceTier: captured?.serviceTier ?? null,
+                    flexRequested: Boolean(captured?.flexRequested),
+                    isFlex: Boolean(captured?.isFlex),
+                });
+            }
+        } catch (error) {
+            console.error('[Token Usage Tracker] Error in handleGenerationEnded fallback:', error);
+            pendingInputTokensPromise = null;
+            pendingModelId = null;
+            pendingSource = null;
+            preContinueTokenCount = 0;
+        } finally {
+            isRecordingPendingTurn = false;
+        }
+    }, 150);
 }
 
 function handleChatChanged() {
@@ -1247,6 +1316,7 @@ window['TokenUsageTracker'] = {
     getStats: getUsageStats,
     getPeriodFinancials,
     getUsageForRange,
+    getLastCapture,
     resetSession,
     resetAllUsage,
     recordUsage,
@@ -1372,6 +1442,9 @@ jQuery(async () => {
     eventSource.on(event_types.GENERATE_AFTER_DATA, handleGenerateAfterData);
     eventSource.on(event_types.MESSAGE_RECEIVED, handleMessageReceived);
     eventSource.on(event_types.GENERATION_STOPPED, handleGenerationStopped);
+    if (event_types.GENERATION_ENDED) {
+        eventSource.on(event_types.GENERATION_ENDED, handleGenerationEnded);
+    }
     eventSource.on(event_types.CHAT_CHANGED, handleChatChanged);
     eventSource.on(event_types.IMPERSONATE_READY, handleImpersonateReady);
     eventSource.on(event_types.APP_READY, () => {

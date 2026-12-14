@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
     computeQuickPeriodSummary,
     evaluateBucketFinancials,
+    formatRefreshSummaryToast,
     migrateLegacyPriceAndColorMaps,
     parseChutesCatalog,
     refreshAllPricing,
@@ -361,4 +362,25 @@ test('OpenRouter resolves customFlex overrides and splits Standard vs Flex token
     assert.ok(Math.abs(fin.standardCost - 10.0) < 1e-9);
     assert.ok(Math.abs(fin.flexCost - 4.0) < 1e-9);
     assert.ok(Math.abs(fin.cost - 14.0) < 1e-9);
+});
+
+test('formatRefreshSummaryToast uses proper-noun provider names and never leaks models.dev or raw slugs', () => {
+    const msg = formatRefreshSummaryToast({
+        updatedCount: 3,
+        lockedSkippedCount: 1,
+        providersUpdated: ['DeepSeek', 'OpenRouter'],
+        catalogLabels: ['OpenRouter', 'Chutes', 'Public Catalog'],
+        sourcesSucceeded: ['models.dev', 'chutes', 'openrouter'],
+    });
+    assert.equal(msg, 'Updated 3 tracked models for DeepSeek, OpenRouter (1 locked kept).');
+    assert.doesNotMatch(msg, /models\.dev/i);
+    assert.doesNotMatch(msg, /\bopenrouter\b/);
+
+    const emptyMsg = formatRefreshSummaryToast({
+        updatedCount: 0,
+        lockedSkippedCount: 0,
+        providersUpdated: [],
+        catalogLabels: ['OpenRouter', 'Chutes', 'Public Catalog'],
+    });
+    assert.equal(emptyMsg, 'Synced pricing from OpenRouter, Chutes, Public Catalog.');
 });

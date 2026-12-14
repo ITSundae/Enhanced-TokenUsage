@@ -1083,6 +1083,7 @@ export async function refreshAllPricing({
     // Also resolve and cache exact matches for every tracked key (handles version/alias matching)
     let trackedUpdatedCount = 0;
     let lockedSkippedCount = 0;
+    const providersUpdatedSet = new Set();
     const manualPrices = settings.modelPrices || {};
 
     const keysToEnsure = new Set(trackedCompositeKeys);
@@ -1105,7 +1106,16 @@ export async function refreshAllPricing({
                 updatedAt: nowIso,
             }, matched.sourceTag);
             trackedUpdatedCount++;
+            const providerLabel = SOURCE_METADATA[source]?.label || source;
+            if (providerLabel) providersUpdatedSet.add(providerLabel);
         }
+    }
+
+    const catalogLabels = [];
+    if (sourcesSucceeded.includes('openrouter')) catalogLabels.push('OpenRouter');
+    if (sourcesSucceeded.includes('chutes')) catalogLabels.push('Chutes');
+    if (sourcesSucceeded.includes('models.dev') || sourcesSucceeded.includes('litellm')) {
+        catalogLabels.push('Public Catalog');
     }
 
     settings.fetchedPrices = nextFetched;
@@ -1117,8 +1127,40 @@ export async function refreshAllPricing({
         lockedSkippedCount,
         activeSourceLabel: SOURCE_METADATA[normalizeSource(activeSource)]?.label || activeSource || 'All',
         sourcesSucceeded,
+        providersUpdated: [...providersUpdatedSet],
+        catalogLabels,
         updatedAt: nowIso,
     };
+}
+
+/**
+ * Format a user-friendly pricing refresh notification without leaking internal
+ * catalog identifiers (like `models.dev`) or raw lowercase provider slugs.
+ * @param {{ updatedCount?: number, lockedSkippedCount?: number, providersUpdated?: string[], catalogLabels?: string[], activeSourceLabel?: string }} summary
+ * @returns {string}
+ */
+export function formatRefreshSummaryToast(summary) {
+    const count = Number(summary?.updatedCount) || 0;
+    const lockedNote = (summary?.lockedSkippedCount || 0) > 0
+        ? ` (${summary.lockedSkippedCount} locked kept)`
+        : '';
+    const providers = Array.isArray(summary?.providersUpdated) && summary.providersUpdated.length > 0
+        ? summary.providersUpdated
+        : [];
+    const catalogs = Array.isArray(summary?.catalogLabels) && summary.catalogLabels.length > 0
+        ? summary.catalogLabels
+        : [];
+
+    if (count > 0) {
+        const modelWord = count === 1 ? 'model' : 'models';
+        const target = providers.length > 0
+            ? providers.join(', ')
+            : (catalogs.length > 0 ? catalogs.join(', ') : (summary?.activeSourceLabel || 'tracked providers'));
+        return `Updated ${count} tracked ${modelWord} for ${target}${lockedNote}.`;
+    }
+
+    const fallbackList = catalogs.length > 0 ? catalogs.join(', ') : 'live catalogs';
+    return `Synced pricing from ${fallbackList}${lockedNote}.`;
 }
 
 /**

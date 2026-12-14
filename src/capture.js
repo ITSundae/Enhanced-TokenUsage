@@ -312,6 +312,47 @@ export function extractUsageFromPayload(json) {
     };
 }
 
+function mergeUsageChunk(merged, chunk) {
+    if (!chunk) return merged;
+    if (!merged) return { ...chunk };
+
+    if (chunk.input !== null) merged.input = chunk.input;
+    if (chunk.cachedInput > 0 || chunk.input !== null) merged.cachedInput = chunk.cachedInput;
+    if (chunk.cacheWriteInput > 0) merged.cacheWriteInput = chunk.cacheWriteInput;
+    if (chunk.output !== null) merged.output = chunk.output;
+    if (chunk.total !== null) merged.total = chunk.total;
+    if (chunk.reasoningTokens !== null) merged.reasoningTokens = chunk.reasoningTokens;
+    if (chunk.cost !== null) merged.cost = chunk.cost;
+    if (chunk.upstreamProvider) merged.upstreamProvider = chunk.upstreamProvider;
+    if (chunk.serviceTier) merged.serviceTier = chunk.serviceTier;
+    if (chunk.model) merged.model = chunk.model;
+    return merged;
+}
+
+function processSseLine(rawLine, state) {
+    const line = rawLine.trim();
+    if (!line.startsWith('data:')) return;
+    state.sawAnyDataLine = true;
+    const payload = line.slice(5).trim();
+    if (!payload) return;
+    if (payload === '[DONE]') {
+        state.sawDone = true;
+        return;
+    }
+
+    let parsed;
+    try {
+        parsed = JSON.parse(payload);
+    } catch {
+        return;
+    }
+
+    const chunk = extractUsageFromPayload(parsed);
+    if (chunk) {
+        state.merged = mergeUsageChunk(state.merged, chunk);
+    }
+}
+
 /**
  * Parse raw SSE response text into merged usage & provider metadata.
  * @param {string} rawSseText
@@ -319,42 +360,79 @@ export function extractUsageFromPayload(json) {
 export function parseSSEUsage(rawSseText) {
     if (typeof rawSseText !== 'string' || !rawSseText.trim()) return null;
 
-    let merged = null;
+    const state = { merged: null, sawDone: false, sawAnyDataLine: false };
     const lines = rawSseText.split(/\r?\n/);
 
     for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line.startsWith('data:')) continue;
-        const payload = line.slice(5).trim();
-        if (!payload || payload === '[DONE]') continue;
+        processSseLine(rawLine, state);
+        if (state.sawDone) break;
+    }
 
-        let parsed;
-        try {
-            parsed = JSON.parse(payload);
-        } catch {
-            continue;
+    return state.merged;
+}
+
+/**
+ * Incrementally read a streaming SSE ReadableStream chunk-by-chunk, resolving
+ * immediately upon `data: [DONE]` without waiting for keep-alive HTTP EOF,
+ * and preserving any parsed usage/provider metadata if the stream aborts.
+ * @param {ReadableStream} readableStream
+ * @param {(partial: object|null) => void} [onProgress]
+ */
+export async function consumeSseStream(readableStream, onProgress = null) {
+    const state = { merged: null, sawDone: false, sawAnyDataLine: false };
+    let aborted = false;
+
+    if (!readableStream || typeof readableStream.getReader !== 'function') {
+        return { extracted: null, sawDone: false, sawAnyDataLine: false, aborted: false };
+    }
+
+    const reader = readableStream.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    try {
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value) {
+                buffer += typeof value === 'string'
+                    ? value
+                    : decoder.decode(value, { stream: true });
+                const lines = buffer.split(/\r?\n/);
+                buffer = lines.pop() || '';
+                for (const rawLine of lines) {
+                    processSseLine(rawLine, state);
+                    if (state.sawDone) break;
+                }
+                if (typeof onProgress === 'function' && state.merged) {
+                    onProgress(state.merged);
+                }
+                if (state.sawDone) break;
+            }
         }
-
-        const chunk = extractUsageFromPayload(parsed);
-        if (!chunk) continue;
-
-        if (!merged) {
-            merged = { ...chunk };
-        } else {
-            if (chunk.input !== null) merged.input = chunk.input;
-            if (chunk.cachedInput > 0 || chunk.input !== null) merged.cachedInput = chunk.cachedInput;
-            if (chunk.cacheWriteInput > 0) merged.cacheWriteInput = chunk.cacheWriteInput;
-            if (chunk.output !== null) merged.output = chunk.output;
-            if (chunk.total !== null) merged.total = chunk.total;
-            if (chunk.reasoningTokens !== null) merged.reasoningTokens = chunk.reasoningTokens;
-            if (chunk.cost !== null) merged.cost = chunk.cost;
-            if (chunk.upstreamProvider) merged.upstreamProvider = chunk.upstreamProvider;
-            if (chunk.serviceTier) merged.serviceTier = chunk.serviceTier;
-            if (chunk.model) merged.model = chunk.model;
+        buffer += decoder.decode();
+        if (!state.sawDone && buffer.trim()) {
+            for (const rawLine of buffer.split(/\r?\n/)) {
+                processSseLine(rawLine, state);
+                if (state.sawDone) break;
+            }
+        }
+    } catch {
+        aborted = true;
+    } finally {
+        try {
+            await reader.cancel();
+        } catch {
+            // Ignore cancel errors on already-closed or aborted streams
         }
     }
 
-    return merged;
+    return {
+        extracted: state.merged,
+        sawDone: state.sawDone,
+        sawAnyDataLine: state.sawAnyDataLine,
+        aborted,
+    };
 }
 
 function inferCustomHostname(customUrl) {
@@ -369,51 +447,77 @@ function inferCustomHostname(customUrl) {
 let fetchTapInstalled = false;
 let latestPendingCapturePromise = null;
 let latestCapturedBatch = null;
+let latestInFlightBatch = null;
 
-async function consumeClonedResponse(clonedResponse, requestMeta) {
+function buildCaptureBatch(extracted, requestMeta, captureMode = 'json', sawDone = false) {
+    const isFlex = resolveFlexFlag(extracted, requestMeta);
+    const upstreamProvider =
+        extracted?.upstreamProvider ||
+        (requestMeta?.source === 'custom' ? inferCustomHostname(requestMeta.customUrl) : null);
+
+    return {
+        source: requestMeta?.source || 'unknown',
+        model: stripRoutingVariant(requestMeta?.model || extracted?.model || 'unknown'),
+        input: extracted?.input ?? null,
+        cachedInput: extracted?.cachedInput ?? 0,
+        cacheWriteInput: extracted?.cacheWriteInput ?? 0,
+        output: extracted?.output ?? null,
+        total: extracted?.total ?? null,
+        reasoningTokens: extracted?.reasoningTokens ?? null,
+        cost: extracted?.cost ?? null,
+        upstreamProvider,
+        serviceTier: extracted?.serviceTier || null,
+        flexRequested: Boolean(requestMeta?.flexRequested),
+        isFlex,
+        hasTokenCounts: Boolean(
+            extracted &&
+            extracted.input !== null &&
+            extracted.output !== null,
+        ),
+        captureMode,
+        sawDone,
+        capturedAt: new Date().toISOString(),
+    };
+}
+
+export async function consumeClonedResponse(clonedResponse, requestMeta) {
     try {
-        if (!clonedResponse.ok) return null;
+        if (!clonedResponse || !clonedResponse.ok) return null;
 
         const contentType = String(clonedResponse.headers?.get('content-type') || '').toLowerCase();
-        const rawText = await clonedResponse.text();
-        if (!rawText) return null;
+        const isSseHeader = contentType.includes('text/event-stream');
 
         let extracted = null;
-        if (contentType.includes('text/event-stream') || rawText.trimStart().startsWith('data:')) {
-            extracted = parseSSEUsage(rawText);
+        let captureMode = 'json';
+        let sawDone = false;
+
+        if (isSseHeader && clonedResponse.body && typeof clonedResponse.body.getReader === 'function') {
+            const sseRes = await consumeSseStream(clonedResponse.body, (partial) => {
+                latestInFlightBatch = buildCaptureBatch(partial, requestMeta, 'sse-partial', false);
+            });
+            extracted = sseRes.extracted;
+            sawDone = sseRes.sawDone;
+            captureMode = sseRes.aborted ? 'sse-aborted' : 'sse-stream';
         } else {
-            const json = JSON.parse(rawText);
-            extracted = extractUsageFromPayload(json);
+            const rawText = await clonedResponse.text();
+            if (!rawText) {
+                return requestMeta ? buildCaptureBatch(null, requestMeta, 'empty', false) : null;
+            }
+            if (isSseHeader || rawText.trimStart().startsWith('data:')) {
+                extracted = parseSSEUsage(rawText);
+                captureMode = 'sse-text';
+                sawDone = rawText.includes('[DONE]');
+            } else {
+                const json = JSON.parse(rawText);
+                extracted = extractUsageFromPayload(json);
+                captureMode = 'json';
+            }
         }
 
-        const isFlex = resolveFlexFlag(extracted, requestMeta);
-
-        const upstreamProvider =
-            extracted?.upstreamProvider ||
-            (requestMeta?.source === 'custom' ? inferCustomHostname(requestMeta.customUrl) : null);
-
-        const batch = {
-            source: requestMeta?.source || 'unknown',
-            model: stripRoutingVariant(requestMeta?.model || extracted?.model || 'unknown'),
-            input: extracted?.input ?? null,
-            cachedInput: extracted?.cachedInput ?? 0,
-            cacheWriteInput: extracted?.cacheWriteInput ?? 0,
-            output: extracted?.output ?? null,
-            total: extracted?.total ?? null,
-            cost: extracted?.cost ?? null,
-            upstreamProvider,
-            serviceTier: extracted?.serviceTier || null,
-            flexRequested: Boolean(requestMeta?.flexRequested),
-            isFlex,
-            hasTokenCounts: Boolean(
-                extracted &&
-                extracted.input !== null &&
-                extracted.output !== null,
-            ),
-            capturedAt: new Date().toISOString(),
-        };
-
+        const batch = buildCaptureBatch(extracted, requestMeta, captureMode, sawDone);
         latestCapturedBatch = batch;
+        latestInFlightBatch = null;
+
         if (typeof console !== 'undefined' && typeof console.debug === 'function') {
             console.debug('[Token Usage Tracker] Captured generation:', {
                 source: batch.source,
@@ -424,11 +528,24 @@ async function consumeClonedResponse(clonedResponse, requestMeta) {
                 isFlex: batch.isFlex,
                 cost: batch.cost,
                 input: batch.input,
+                cachedInput: batch.cachedInput,
                 output: batch.output,
+                reasoningTokens: batch.reasoningTokens,
+                captureMode: batch.captureMode,
+                sawDone: batch.sawDone,
             });
         }
         return batch;
     } catch {
+        if (latestInFlightBatch) {
+            latestCapturedBatch = latestInFlightBatch;
+            return latestInFlightBatch;
+        }
+        if (requestMeta) {
+            const fallback = buildCaptureBatch(null, requestMeta, 'error-fallback', false);
+            latestCapturedBatch = fallback;
+            return fallback;
+        }
         return null;
     }
 }
@@ -486,6 +603,7 @@ export function installFetchTap({
 
                 latestCapturedBatch = null;
                 latestPendingCapturePromise = null;
+                latestInFlightBatch = buildCaptureBatch(null, requestMeta, 'pending', false);
 
                 if (typeof onOutboundGeneration === 'function') {
                     try {
@@ -525,16 +643,22 @@ export function installFetchTap({
  */
 export async function awaitLatestCapture(timeoutMs = 1500) {
     if (!latestPendingCapturePromise) {
-        return latestCapturedBatch;
+        return latestCapturedBatch || latestInFlightBatch;
     }
     const timeoutPromise = new Promise((resolve) => {
-        setTimeout(() => resolve(latestCapturedBatch), timeoutMs);
+        setTimeout(() => resolve(latestCapturedBatch || latestInFlightBatch), timeoutMs);
     });
     const result = await Promise.race([latestPendingCapturePromise, timeoutPromise]);
-    return result || latestCapturedBatch;
+    return result || latestCapturedBatch || latestInFlightBatch;
+}
+
+export function getLastCapture() {
+    const snap = latestCapturedBatch || latestInFlightBatch;
+    return snap ? { ...snap } : null;
 }
 
 export function resetCaptureState() {
     latestPendingCapturePromise = null;
     latestCapturedBatch = null;
+    latestInFlightBatch = null;
 }
