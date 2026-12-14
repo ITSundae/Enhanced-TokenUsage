@@ -496,8 +496,8 @@ test('F-05b & F-11: Weekly [Timezone] before [Weekday] ordering, CSS column caps
     assert.match(css, /\.tut-quota-table\s*\{[^}]*table-layout:\s*fixed;/);
     assert.match(css, /\.tut-quota-col-provider\s*\{[^}]*width:\s*120px;[^}]*max-width:\s*120px;/);
     assert.match(css, /\.tut-quota-cell-provider\s*\{[^}]*max-width:\s*120px;[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*break-word;/);
-    assert.match(css, /\.tut-quota-input-box\s*\{[^}]*height:\s*34px;/);
-    assert.match(css, /\.tut-quota-weekday-select\s*\{[^}]*height:\s*34px;/);
+    assert.match(css, /\.tut-quota-input-box\s*\{[^}]*height:\s*30px;/);
+    assert.match(css, /\.tut-quota-weekday-select\s*\{[^}]*height:\s*30px;/);
     assert.match(css, /\.tut-quota-confirm-btn\s*\{[^}]*var\(--tut-reset-all-color/);
 
     // Freshly added blank row has — placeholder and hasPopulatedQuotaFields === false
