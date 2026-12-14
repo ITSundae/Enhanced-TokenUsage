@@ -34,6 +34,7 @@ import {
 import { getDeepSeekPeakStatus, isDeepSeekUpstream, normalizeDeepSeekBannerMode } from './src/deepseek-peak.js';
 import {
     createDefaultProviderQuotaConfig,
+    getAllEnabledQuotaSnapshots,
     getProviderQuotaSnapshot,
     migrateLegacyChutesQuota,
     recordProviderQuotaEvent,
@@ -1462,11 +1463,6 @@ jQuery(async () => {
             Object.assign(settings.providerSettings[provider], patch);
             saveSettings();
         },
-        setSelectedQuotaProvider: (source) => {
-            const settings = getSettings();
-            settings.providerSettings.selectedQuotaProvider = normalizeSource(source);
-            saveSettings();
-        },
         getProviderQuotaConfig: (source) => {
             const settings = getSettings();
             const clean = normalizeSource(source);
@@ -1489,6 +1485,7 @@ jQuery(async () => {
                 new Date(),
             );
         },
+        getAllEnabledQuotaSnapshots: () => getAllEnabledQuotaSnapshots(getSettings(), new Date()),
         updateFloatingPanelState: (patch) => {
             const settings = getSettings();
             Object.assign(settings.floatingPanel, patch);

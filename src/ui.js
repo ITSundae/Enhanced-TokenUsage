@@ -13,6 +13,7 @@ import {
     EXTENSION_VERSION,
     PERIOD_DEFS,
     SOURCE_METADATA,
+    normalizeSource,
     parseModelKey,
 } from './constants.js';
 import {
@@ -22,28 +23,21 @@ import {
     formatSyncedTimestamp,
 } from './date-format.js';
 import { getDeepSeekPeakStatus, normalizeDeepSeekBannerMode, shouldDisplayDeepSeekBanner } from './deepseek-peak.js';
-import { QUOTA_MILESTONES } from './provider-quota.js';
+import {
+    QUOTA_MILESTONES,
+    getAllEnabledQuotaSnapshots,
+    getEnabledProviderQuotas,
+    getProviderDisplayLabel,
+} from './provider-quota.js';
 import { evaluateBucketFinancials, resolveCompositePrice } from './pricing.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-const CORE_QUOTA_PROVIDERS = [
-    'chutes',
-    'deepseek',
-    'openrouter',
-    'openai',
-    'claude',
-    'makersuite',
-    'vertexai',
-    'xai',
-    'mistralai',
-    'groq',
-    'fireworks',
-    'moonshot',
-    'minimax',
-    'nanogpt',
-    'siliconflow',
-    'custom',
+const QUOTA_PERIOD_OPTIONS = [
+    { value: 'rolling-hours', label: 'Rolling Hours' },
+    { value: 'rolling-days', label: 'Rolling Days' },
+    { value: 'daily-utc', label: 'Daily (UTC)' },
+    { value: 'daily-local', label: 'Daily (Local)' },
 ];
 
 function escapeHtml(str) {
@@ -785,6 +779,213 @@ function renderStatCardHtml(title, periodKey) {
     `;
 }
 
+function isDailyQuotaMode(mode) {
+    return mode === 'daily-utc' || mode === 'daily-local';
+}
+
+export function getAvailableQuotaProviders(stats = {}, settings = {}) {
+    const map = new Map();
+    const seenLabels = new Set();
+
+    for (const [rawSrc, meta] of Object.entries(SOURCE_METADATA)) {
+        if (!meta?.label || rawSrc === 'unknown') continue;
+        const clean = normalizeSource(rawSrc);
+        if (clean !== rawSrc) continue;
+        if (seenLabels.has(meta.label)) continue;
+        seenLabels.add(meta.label);
+        map.set(clean, meta.label);
+    }
+
+    for (const key of Object.keys(stats?.byModel || {})) {
+        const parsed = parseModelKey(key);
+        if (parsed.source && parsed.source !== 'unknown' && !map.has(parsed.source)) {
+            map.set(parsed.source, parsed.sourceLabel);
+        }
+    }
+
+    for (const rawSrc of Object.keys(settings?.providerQuotas || {})) {
+        const clean = normalizeSource(rawSrc);
+        if (!clean || clean === 'unknown' || map.has(clean)) continue;
+        map.set(clean, getProviderDisplayLabel(clean));
+    }
+
+    return Array.from(map.entries())
+        .map(([source, label]) => ({ source, label }))
+        .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+export function buildQuotaProviderOptionsHtml(providers = [], enabledSources = new Set()) {
+    const enabledSet = enabledSources instanceof Set ? enabledSources : new Set(enabledSources || []);
+    return providers.map(({ source, label }) => {
+        const disabledAttr = enabledSet.has(source) ? ' disabled' : '';
+        return `<option value="${escapeHtml(source)}"${disabledAttr}>${escapeHtml(label)}</option>`;
+    }).join('');
+}
+
+function buildQuotaPeriodOptionsHtml(selectedMode) {
+    return QUOTA_PERIOD_OPTIONS.map(({ value, label }) => {
+        const selectedAttr = value === selectedMode ? ' selected' : '';
+        return `<option value="${escapeHtml(value)}"${selectedAttr}>${escapeHtml(label)}</option>`;
+    }).join('');
+}
+
+function buildQuotaMilestoneOptionsHtml(selectedPct) {
+    const activePct = QUOTA_MILESTONES.includes(Number(selectedPct)) ? Number(selectedPct) : 75;
+    return QUOTA_MILESTONES.map((m) => {
+        const selectedAttr = m === activePct ? ' selected' : '';
+        return `<option value="${m}"${selectedAttr}>${m}%</option>`;
+    }).join('');
+}
+
+export function buildQuotaTableHtml(enabledEntries = []) {
+    if (!Array.isArray(enabledEntries) || enabledEntries.length === 0) {
+        return '<div class="tut-quota-empty" data-tut="quota-empty-state">No alerts for provider quotas or spend limits set.</div>';
+    }
+
+    const bodiesHtml = enabledEntries.map(({ source, label, config }) => {
+        const cfg = config || {};
+        const safeLabel = label || getProviderDisplayLabel(source);
+        const isSpendDaily = isDailyQuotaMode(cfg.spendWindowMode);
+        const isReqDaily = isDailyQuotaMode(cfg.requestWindowMode);
+        const spendLimitVal = cfg.spendLimitUsd > 0 ? String(cfg.spendLimitUsd) : '';
+        const spendWinVal = !isSpendDaily && cfg.spendWindowValue > 0 ? String(cfg.spendWindowValue) : '';
+        const reqLimitVal = cfg.requestLimit > 0 ? String(cfg.requestLimit) : '';
+        const reqWinVal = !isReqDaily && cfg.requestWindowValue > 0 ? String(cfg.requestWindowValue) : '';
+
+        return `
+            <tbody class="tut-quota-entry" data-tut-quota-row="${escapeHtml(source)}">
+                <tr>
+                    <td rowspan="2" class="tut-quota-cell-provider">
+                        <div class="tut-quota-provider-cell">
+                            <button type="button" class="tut-quota-remove-btn" data-tut-quota-remove="${escapeHtml(source)}" title="Remove ${escapeHtml(safeLabel)} quota alert" aria-label="Remove ${escapeHtml(safeLabel)} quota alert">×</button>
+                            <span class="tut-quota-provider-name" title="${escapeHtml(safeLabel)}">${escapeHtml(safeLabel)}</span>
+                        </div>
+                    </td>
+                    <td class="tut-quota-cell-quota">
+                        <div class="tut-price-input-box tut-quota-input-box">
+                            <span class="tut-price-prefix" aria-hidden="true">$</span>
+                            <input type="number" data-tut-quota-field="spendLimitUsd" step="any" min="0" placeholder="Not Set" value="${escapeHtml(spendLimitVal)}" aria-label="${escapeHtml(safeLabel)} spend quota in USD">
+                            <span class="tut-price-suffix" aria-hidden="true">USD</span>
+                        </div>
+                    </td>
+                    <td class="tut-quota-cell-window">
+                        <div class="tut-price-input-box tut-quota-input-box tut-quota-window-box${isSpendDaily ? ' is-disabled' : ''}" data-tut-quota-win-wrap="spend">
+                            <input type="number" data-tut-quota-field="spendWindowValue" step="any" min="0" placeholder="${isSpendDaily ? '—' : 'Not Set'}" value="${escapeHtml(spendWinVal)}"${isSpendDaily ? ' disabled' : ''} aria-label="${escapeHtml(safeLabel)} spend window">
+                        </div>
+                    </td>
+                    <td class="tut-quota-cell-period">
+                        <select data-tut-quota-field="spendWindowMode" class="tut-quota-period-select" aria-label="${escapeHtml(safeLabel)} spend period">
+                            ${buildQuotaPeriodOptionsHtml(cfg.spendWindowMode || 'rolling-hours')}
+                        </select>
+                    </td>
+                    <td rowspan="2" class="tut-quota-cell-alert">
+                        <select data-tut-quota-field="alertStartPct" class="tut-quota-alert-select" title="Alerts progressively at each milestone (50% -> 75% -> 90% -> 95% -> 100%) from this starting threshold" aria-label="${escapeHtml(safeLabel)} alert starting point">
+                            ${buildQuotaMilestoneOptionsHtml(cfg.alertStartPct)}
+                        </select>
+                    </td>
+                </tr>
+                <tr>
+                    <td class="tut-quota-cell-quota">
+                        <div class="tut-price-input-box tut-quota-input-box">
+                            <input type="number" data-tut-quota-field="requestLimit" step="1" min="0" placeholder="Not Set" value="${escapeHtml(reqLimitVal)}" aria-label="${escapeHtml(safeLabel)} request limit">
+                            <span class="tut-price-suffix" aria-hidden="true">requests</span>
+                        </div>
+                    </td>
+                    <td class="tut-quota-cell-window">
+                        <div class="tut-price-input-box tut-quota-input-box tut-quota-window-box${isReqDaily ? ' is-disabled' : ''}" data-tut-quota-win-wrap="requests">
+                            <input type="number" data-tut-quota-field="requestWindowValue" step="any" min="0" placeholder="${isReqDaily ? '—' : 'Not Set'}" value="${escapeHtml(reqWinVal)}"${isReqDaily ? ' disabled' : ''} aria-label="${escapeHtml(safeLabel)} request window">
+                        </div>
+                    </td>
+                    <td class="tut-quota-cell-period">
+                        <select data-tut-quota-field="requestWindowMode" class="tut-quota-period-select" aria-label="${escapeHtml(safeLabel)} request period">
+                            ${buildQuotaPeriodOptionsHtml(cfg.requestWindowMode || 'daily-utc')}
+                        </select>
+                    </td>
+                </tr>
+            </tbody>
+        `;
+    }).join('');
+
+    return `
+        <table class="tut-quota-table" data-tut="quota-table">
+            <thead>
+                <tr>
+                    <th scope="col" class="tut-quota-col-provider" aria-label="Provider"></th>
+                    <th scope="col" class="tut-quota-col-quota">Quota</th>
+                    <th scope="col" class="tut-quota-col-window">Window</th>
+                    <th scope="col" class="tut-quota-col-period">Period</th>
+                    <th scope="col" class="tut-quota-col-alert">Alert Window</th>
+                </tr>
+            </thead>
+            ${bodiesHtml}
+        </table>
+    `;
+}
+
+export function buildCostTablesQuotaStatusHtml(quotaSnapshots = []) {
+    if (!Array.isArray(quotaSnapshots) || quotaSnapshots.length === 0) {
+        return '';
+    }
+
+    const rowsHtml = quotaSnapshots.map(({ source, label, config, snapshot }) => {
+        const cfg = config || {};
+        const snap = snapshot || {};
+        const safeLabel = label || getProviderDisplayLabel(source);
+        const badgeColor = SOURCE_METADATA[source]?.badgeColor || '#64748b';
+        const parts = [];
+        const tooltipParts = [safeLabel];
+        let maxPct = 0;
+
+        if (cfg.spendLimitUsd > 0) {
+            const spendUsd = Number(snap.spendUsd) || 0;
+            const spendStr = `$${spendUsd.toFixed(2)} / $${cfg.spendLimitUsd.toFixed(2)}`;
+            if (snap.spendPct !== null && snap.spendPct !== undefined) {
+                maxPct = Math.max(maxPct, snap.spendPct);
+                parts.push(`${spendStr} (${Math.round(snap.spendPct)}%)`);
+            } else {
+                parts.push(`${spendStr} (window unset)`);
+            }
+            if (snap.spendWindowLabel) tooltipParts.push(`Spend: ${snap.spendWindowLabel}`);
+        }
+
+        if (cfg.requestLimit > 0) {
+            const reqCount = Number(snap.requests) || 0;
+            const reqStr = `${formatExactNumber(reqCount)} / ${formatExactNumber(cfg.requestLimit)} requests`;
+            if (snap.requestPct !== null && snap.requestPct !== undefined) {
+                maxPct = Math.max(maxPct, snap.requestPct);
+                parts.push(`${reqStr} (${Math.round(snap.requestPct)}%)`);
+            } else {
+                parts.push(`${reqStr} (window unset)`);
+            }
+            if (snap.requestWindowLabel) tooltipParts.push(`Requests: ${snap.requestWindowLabel}`);
+        }
+
+        if (parts.length === 0) {
+            parts.push('No limits set');
+        }
+        tooltipParts.push(`Alert from ${cfg.alertStartPct || 75}%`);
+
+        const toneClass = maxPct >= 100
+            ? ' is-over'
+            : (maxPct >= (cfg.alertStartPct || 75) ? ' is-warn' : '');
+
+        return `
+            <div class="tut-cost-quota-row${toneClass}" data-tut-cost-quota="${escapeHtml(source)}" title="${escapeHtml(tooltipParts.join(' · '))}">
+                <span class="tut-legend-swatch" style="background:${escapeHtml(badgeColor)};"></span>
+                <span class="tut-cost-quota-provider">${escapeHtml(safeLabel)}:</span>
+                <span class="tut-cost-quota-metrics tut-num">${escapeHtml(parts.join(' · '))}</span>
+            </div>
+        `;
+    }).join('');
+
+    return `
+        <div class="tut-cost-quota-head">
+            <span class="tut-cost-quota-title">Provider Quotas</span>
+        </div>
+        <div class="tut-cost-quota-list">${rowsHtml}</div>
+    `;
+}
+
 export function buildDashboardMarkup() {
     const periodCardsHtml = PERIOD_DEFS.map(def => renderStatCardHtml(def.label, def.key)).join('');
 
@@ -795,9 +996,8 @@ export function buildDashboardMarkup() {
         </label>
     `).join('');
 
-    const milestoneOptionsHtml = QUOTA_MILESTONES.map(m =>
-        `<option value="${m}">${m}%</option>`,
-    ).join('');
+    const quotaProviderOptionsHtml = buildQuotaProviderOptionsHtml(getAvailableQuotaProviders());
+    const emptyQuotaTableHtml = buildQuotaTableHtml([]);
 
     return `
         <div class="tut-root">
@@ -832,6 +1032,7 @@ export function buildDashboardMarkup() {
                 <div class="tut-periods-empty" data-tut="periods-empty-hint" style="display:none;">
                     No cost tables selected. Enable periods under Extension Configuration &rarr; Display Settings.
                 </div>
+                <div class="tut-cost-quota-status" data-tut="cost-tables-quota-status" style="display:none;"></div>
             </div>
 
             <!-- Extension Configuration -->
@@ -983,68 +1184,18 @@ export function buildDashboardMarkup() {
                                 Configure optional spend or request limits for any API provider, with progressive alerts as usage approaches your cap.
                             </div>
 
-                            <div class="tut-quota-top-grid">
-                                <div class="tut-mini-select">
-                                    <label>Provider</label>
-                                    <select data-tut="quota-provider-select"></select>
-                                </div>
-                                <div class="tut-mini-select">
-                                    <label>Alert Starting Point</label>
-                                    <select data-tut="quota-alert-start" title="Alerts progressively at each milestone (50% -> 75% -> 90% -> 95% -> 100%) from this starting threshold">
-                                        ${milestoneOptionsHtml}
+                            <div class="tut-quota-add-bar">
+                                <label class="tut-quota-add-label">Provider</label>
+                                <div class="tut-quota-add-controls">
+                                    <select data-tut="quota-provider-select" class="tut-quota-provider-select">
+                                        ${quotaProviderOptionsHtml}
                                     </select>
+                                    <button type="button" class="menu_button tut-btn tut-quota-add-btn" data-tut="quota-add-btn" title="Add provider quota alert" aria-label="Add provider quota alert">+</button>
                                 </div>
                             </div>
 
-                            <label class="tut-option-check">
-                                <input type="checkbox" data-tut="quota-enabled">
-                                <span class="tut-check-content">
-                                    <span class="tut-check-title" data-tut="quota-enable-label">Enable quota &amp; request alerts</span>
-                                </span>
-                            </label>
-
-                            <div class="tut-quota-fields" data-tut="quota-fields" style="display:none;">
-                                <div class="tut-quota-limit-block">
-                                    <div class="tut-quota-limit-title">Spend Quota ($USD)</div>
-                                    <div class="tut-quota-row">
-                                        <div class="tut-price-input-box">
-                                            <span class="tut-price-prefix" aria-hidden="true">$</span>
-                                            <input type="number" data-tut="quota-spend-limit" step="any" min="0" placeholder="Not set">
-                                        </div>
-                                        <select data-tut="quota-spend-mode" class="tut-quota-mode-select">
-                                            <option value="rolling-hours">Rolling Hours</option>
-                                            <option value="rolling-days">Rolling Days</option>
-                                            <option value="daily-utc">Daily (00:00 UTC)</option>
-                                            <option value="daily-local">Daily (Local)</option>
-                                        </select>
-                                        <div class="tut-price-input-box tut-quota-dur-box" data-tut="quota-spend-dur-wrap">
-                                            <input type="number" data-tut="quota-spend-val" step="any" min="0.5" placeholder="Window">
-                                            <span class="tut-price-suffix" data-tut="quota-spend-unit">hours</span>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div class="tut-quota-limit-block">
-                                    <div class="tut-quota-limit-title">Request Limit</div>
-                                    <div class="tut-quota-row">
-                                        <div class="tut-price-input-box">
-                                            <input type="number" data-tut="quota-req-limit" step="1" min="0" placeholder="Not set">
-                                            <span class="tut-price-suffix" aria-hidden="true">requests</span>
-                                        </div>
-                                        <select data-tut="quota-req-mode" class="tut-quota-mode-select">
-                                            <option value="daily-utc">Daily (00:00 UTC)</option>
-                                            <option value="daily-local">Daily (Local)</option>
-                                            <option value="rolling-hours">Rolling Hours</option>
-                                            <option value="rolling-days">Rolling Days</option>
-                                        </select>
-                                        <div class="tut-price-input-box tut-quota-dur-box" data-tut="quota-req-dur-wrap">
-                                            <input type="number" data-tut="quota-req-val" step="any" min="0.5" placeholder="Window">
-                                            <span class="tut-price-suffix" data-tut="quota-req-unit">hours</span>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div class="tut-quota-status tut-num" data-tut="quota-live-status"></div>
+                            <div class="tut-quota-table-wrap" data-tut="quota-table-wrap">
+                                ${emptyQuotaTableHtml}
                             </div>
                         </div>
 
@@ -1850,112 +2001,212 @@ export function mountExtensionUI(controller) {
         });
     }
 
-    function getAvailableQuotaProviders(stats, settings) {
-        const map = new Map();
-        for (const src of CORE_QUOTA_PROVIDERS) {
-            const meta = SOURCE_METADATA[src];
-            if (meta) map.set(src, meta.label);
-        }
-        for (const key of Object.keys(stats.byModel || {})) {
-            const parsed = parseModelKey(key);
-            if (parsed.source && parsed.source !== 'unknown') {
-                map.set(parsed.source, parsed.sourceLabel);
+    function clearPendingQuotaTimers(targetSource = null) {
+        for (const inst of instances) {
+            if (!inst.pendingQuotaCommits) continue;
+            for (const [key, entry] of inst.pendingQuotaCommits.entries()) {
+                if (!targetSource || key.startsWith(`${targetSource}:`)) {
+                    clearTimeout(entry.timer);
+                    inst.pendingQuotaCommits.delete(key);
+                }
             }
         }
-        for (const src of Object.keys(settings.providerQuotas || {})) {
-            if (!map.has(src)) {
-                map.set(src, SOURCE_METADATA[src]?.label || (src.charAt(0).toUpperCase() + src.slice(1)));
-            }
-        }
-        return Array.from(map.entries()).sort((a, b) => a[1].localeCompare(b[1]));
     }
 
-    function updateQuotaControls(root, stats, settings) {
+    function flushPendingQuotaTimers(instance) {
+        if (!instance?.pendingQuotaCommits) return;
+        for (const [key, entry] of Array.from(instance.pendingQuotaCommits.entries())) {
+            clearTimeout(entry.timer);
+            instance.pendingQuotaCommits.delete(key);
+            entry.commit();
+        }
+    }
+
+    function bindQuotaTableEvents(instance, tableWrap) {
+        tableWrap.querySelectorAll('[data-tut-quota-row]').forEach((row) => {
+            const source = row.getAttribute('data-tut-quota-row');
+            if (!source) return;
+
+            const removeBtn = row.querySelector('[data-tut-quota-remove]');
+            if (removeBtn) {
+                removeBtn.addEventListener('click', () => {
+                    clearPendingQuotaTimers(source);
+                    controller.updateProviderQuotaConfig(source, { enabled: false });
+                    refreshAllInstances({ skipConfigRebuild: true });
+                });
+            }
+
+            const wireNumericField = (fieldName, isInt = false) => {
+                const input = row.querySelector(`[data-tut-quota-field="${fieldName}"]`);
+                if (!input) return;
+                const timerKey = `${source}:${fieldName}`;
+                const commit = () => {
+                    const raw = input.value.trim();
+                    const num = isInt ? Number.parseInt(raw, 10) : Number.parseFloat(raw);
+                    controller.updateProviderQuotaConfig(source, {
+                        [fieldName]: raw !== '' && Number.isFinite(num) && num > 0 ? num : null,
+                    });
+                    refreshAllInstances({ skipConfigRebuild: true });
+                };
+
+                input.addEventListener('input', () => {
+                    const existing = instance.pendingQuotaCommits.get(timerKey);
+                    if (existing) clearTimeout(existing.timer);
+                    const timer = setTimeout(() => {
+                        instance.pendingQuotaCommits.delete(timerKey);
+                        commit();
+                    }, 250);
+                    instance.pendingQuotaCommits.set(timerKey, { timer, commit });
+                });
+
+                input.addEventListener('change', () => {
+                    const existing = instance.pendingQuotaCommits.get(timerKey);
+                    if (existing) {
+                        clearTimeout(existing.timer);
+                        instance.pendingQuotaCommits.delete(timerKey);
+                    }
+                    commit();
+                });
+            };
+
+            wireNumericField('spendLimitUsd', false);
+            wireNumericField('spendWindowValue', false);
+            wireNumericField('requestLimit', true);
+            wireNumericField('requestWindowValue', false);
+
+            const wireSelectField = (fieldName, parseVal = v => v) => {
+                const sel = row.querySelector(`[data-tut-quota-field="${fieldName}"]`);
+                if (!sel) return;
+                sel.addEventListener('change', () => {
+                    controller.updateProviderQuotaConfig(source, { [fieldName]: parseVal(sel.value) });
+                    refreshAllInstances({ skipConfigRebuild: true });
+                });
+            };
+
+            wireSelectField('spendWindowMode');
+            wireSelectField('requestWindowMode');
+            wireSelectField('alertStartPct', v => Number(v) || 75);
+        });
+    }
+
+    function syncQuotaTableRows(tableWrap, enabledEntries) {
+        const rowBySource = new Map();
+        tableWrap.querySelectorAll('[data-tut-quota-row]').forEach((row) => {
+            const src = row.getAttribute('data-tut-quota-row');
+            if (src) rowBySource.set(src, row);
+        });
+
+        for (const { source, config } of enabledEntries) {
+            const row = rowBySource.get(source);
+            if (!row) continue;
+
+            const syncValue = (field, nextVal) => {
+                const el = row.querySelector(`[data-tut-quota-field="${field}"]`);
+                if (el && document.activeElement !== el) {
+                    el.value = nextVal;
+                }
+            };
+
+            const syncWindow = (wrapKey, valueField, mode, value) => {
+                const isDaily = isDailyQuotaMode(mode);
+                const wrap = row.querySelector(`[data-tut-quota-win-wrap="${wrapKey}"]`);
+                const input = row.querySelector(`[data-tut-quota-field="${valueField}"]`);
+                if (wrap) wrap.classList.toggle('is-disabled', isDaily);
+                if (input) {
+                    input.disabled = isDaily;
+                    input.placeholder = isDaily ? '—' : 'Not Set';
+                    if (document.activeElement !== input) {
+                        input.value = !isDaily && value > 0 ? String(value) : '';
+                    }
+                }
+            };
+
+            syncValue('spendLimitUsd', config.spendLimitUsd > 0 ? String(config.spendLimitUsd) : '');
+            syncWindow('spend', 'spendWindowValue', config.spendWindowMode, config.spendWindowValue);
+            syncValue('spendWindowMode', config.spendWindowMode);
+
+            syncValue('requestLimit', config.requestLimit > 0 ? String(config.requestLimit) : '');
+            syncWindow('requests', 'requestWindowValue', config.requestWindowMode, config.requestWindowValue);
+            syncValue('requestWindowMode', config.requestWindowMode);
+
+            syncValue('alertStartPct', String(config.alertStartPct || 75));
+        }
+    }
+
+    function updateQuotaControls(instance, stats, settings) {
+        const { root } = instance;
         const providerSel = q(root, 'quota-provider-select');
-        if (!providerSel) return;
+        const addBtn = q(root, 'quota-add-btn');
+        const tableWrap = q(root, 'quota-table-wrap');
 
         const providers = getAvailableQuotaProviders(stats, settings);
-        const selected = settings.providerSettings?.selectedQuotaProvider || 'chutes';
-        const quotasMap = settings.providerQuotas || {};
+        const enabledEntries = getEnabledProviderQuotas(settings.providerQuotas);
+        const enabledSet = new Set(enabledEntries.map(e => e.source));
 
-        if (document.activeElement !== providerSel) {
-            providerSel.innerHTML = providers.map(([src, label]) => {
-                const isEnabled = Boolean(quotasMap[src]?.enabled);
-                const suffix = isEnabled ? ' (Active)' : '';
-                return `<option value="${escapeHtml(src)}">${escapeHtml(label + suffix)}</option>`;
-            }).join('');
-            providerSel.value = providers.some(([s]) => s === selected) ? selected : providers[0]?.[0] || 'chutes';
-        }
+        if (providerSel) {
+            const currentValue = providerSel.value;
+            const existingOptions = Array.from(providerSel.options);
+            const listChanged =
+                existingOptions.length !== providers.length ||
+                existingOptions.some((opt, idx) =>
+                    opt.value !== providers[idx].source ||
+                    opt.textContent !== providers[idx].label,
+                );
 
-        const activeProvider = providerSel.value || selected;
-        const activeLabel = SOURCE_METADATA[activeProvider]?.label || activeProvider;
-        const cfg = controller.getProviderQuotaConfig(activeProvider);
-        const snap = controller.getProviderQuotaSnapshot(activeProvider);
+            if (listChanged && document.activeElement !== providerSel) {
+                providerSel.innerHTML = buildQuotaProviderOptionsHtml(providers, enabledSet);
+            } else {
+                for (const opt of providerSel.options) {
+                    opt.disabled = enabledSet.has(opt.value);
+                }
+            }
 
-        const enableCheck = q(root, 'quota-enabled');
-        const enableLabel = q(root, 'quota-enable-label');
-        const startSel = q(root, 'quota-alert-start');
-        const fieldsWrap = q(root, 'quota-fields');
+            const firstAvailable = providers.find(p => !enabledSet.has(p.source));
+            if (currentValue && providers.some(p => p.source === currentValue) && !enabledSet.has(currentValue)) {
+                providerSel.value = currentValue;
+            } else if (firstAvailable) {
+                providerSel.value = firstAvailable.source;
+            }
 
-        if (enableCheck) enableCheck.checked = Boolean(cfg.enabled);
-        if (enableLabel) enableLabel.textContent = `Enable quota & request alerts for ${activeLabel}`;
-        if (startSel && document.activeElement !== startSel) {
-            startSel.value = String(cfg.alertStartPct || 75);
-        }
-        if (fieldsWrap) fieldsWrap.style.display = cfg.enabled ? 'flex' : 'none';
-
-        const spendLimitEl = q(root, 'quota-spend-limit');
-        const spendModeEl = q(root, 'quota-spend-mode');
-        const spendDurWrap = q(root, 'quota-spend-dur-wrap');
-        const spendValEl = q(root, 'quota-spend-val');
-        const spendUnitEl = q(root, 'quota-spend-unit');
-
-        const isSpendRolling = cfg.spendWindowMode === 'rolling-hours' || cfg.spendWindowMode === 'rolling-days';
-        if (spendLimitEl && document.activeElement !== spendLimitEl) {
-            spendLimitEl.value = cfg.spendLimitUsd ? String(cfg.spendLimitUsd) : '';
-        }
-        if (spendModeEl && document.activeElement !== spendModeEl) {
-            spendModeEl.value = cfg.spendWindowMode;
-        }
-        if (spendDurWrap) spendDurWrap.style.display = isSpendRolling ? 'flex' : 'none';
-        if (spendValEl && document.activeElement !== spendValEl) {
-            spendValEl.value = cfg.spendWindowValue ? String(cfg.spendWindowValue) : '';
-        }
-        if (spendUnitEl) {
-            spendUnitEl.textContent = cfg.spendWindowMode === 'rolling-days' ? 'days' : 'hours';
+            if (addBtn) {
+                addBtn.disabled = !firstAvailable;
+            }
         }
 
-        const reqLimitEl = q(root, 'quota-req-limit');
-        const reqModeEl = q(root, 'quota-req-mode');
-        const reqDurWrap = q(root, 'quota-req-dur-wrap');
-        const reqValEl = q(root, 'quota-req-val');
-        const reqUnitEl = q(root, 'quota-req-unit');
+        if (!tableWrap) return;
 
-        const isReqRolling = cfg.requestWindowMode === 'rolling-hours' || cfg.requestWindowMode === 'rolling-days';
-        if (reqLimitEl && document.activeElement !== reqLimitEl) {
-            reqLimitEl.value = cfg.requestLimit ? String(cfg.requestLimit) : '';
-        }
-        if (reqModeEl && document.activeElement !== reqModeEl) {
-            reqModeEl.value = cfg.requestWindowMode;
-        }
-        if (reqDurWrap) reqDurWrap.style.display = isReqRolling ? 'flex' : 'none';
-        if (reqValEl && document.activeElement !== reqValEl) {
-            reqValEl.value = cfg.requestWindowValue ? String(cfg.requestWindowValue) : '';
-        }
-        if (reqUnitEl) {
-            reqUnitEl.textContent = cfg.requestWindowMode === 'rolling-days' ? 'days' : 'hours';
-        }
+        const currentRowSources = Array.from(tableWrap.querySelectorAll('[data-tut-quota-row]'))
+            .map(el => el.getAttribute('data-tut-quota-row'));
+        const nextSources = enabledEntries.map(e => e.source);
+        const sameRows = currentRowSources.length === nextSources.length &&
+            currentRowSources.every((src, idx) => src === nextSources[idx]);
+        const hasEmptyState = Boolean(tableWrap.querySelector('[data-tut="quota-empty-state"]'));
+        const needsTableRebuild = nextSources.length === 0 ? !hasEmptyState : !sameRows;
 
-        const statusEl = q(root, 'quota-live-status');
-        if (statusEl && snap) {
-            const spendPart = cfg.spendLimitUsd
-                ? `Spend: $${snap.spendUsd.toFixed(2)} / $${cfg.spendLimitUsd.toFixed(2)} (${snap.spendWindowLabel})`
-                : `Spend: $${snap.spendUsd.toFixed(2)}`;
-            const reqPart = cfg.requestLimit
-                ? `Requests: ${snap.requests} / ${cfg.requestLimit} (${snap.requestWindowLabel})`
-                : `Requests: ${snap.requests}`;
-            statusEl.textContent = `${activeLabel} — ${spendPart} · ${reqPart}`;
+        if (needsTableRebuild) {
+            tableWrap.innerHTML = buildQuotaTableHtml(enabledEntries);
+            bindQuotaTableEvents(instance, tableWrap);
+        } else if (nextSources.length > 0) {
+            syncQuotaTableRows(tableWrap, enabledEntries);
         }
+    }
+
+    function updateCostTablesQuotaStatus(root, settings) {
+        const statusEl = q(root, 'cost-tables-quota-status');
+        if (!statusEl) return;
+
+        const snapshots = typeof controller.getAllEnabledQuotaSnapshots === 'function'
+            ? controller.getAllEnabledQuotaSnapshots()
+            : getAllEnabledQuotaSnapshots(settings);
+
+        const html = buildCostTablesQuotaStatusHtml(snapshots);
+        if (!html) {
+            statusEl.style.display = 'none';
+            statusEl.innerHTML = '';
+            return;
+        }
+        statusEl.style.display = 'flex';
+        statusEl.innerHTML = html;
     }
 
     function createModelConfigRowElement(modelKey, settings) {
@@ -2397,9 +2648,10 @@ export function mountExtensionUI(controller) {
 
         updatePeakBanner(root);
         updateStatCards(root, stats, costs);
+        updateCostTablesQuotaStatus(root, settings);
         renderChartForInstance(instance);
         renderProviderGroupingControls(root);
-        updateQuotaControls(root, stats, settings);
+        updateQuotaControls(instance, stats, settings);
         if (!skipConfigRebuild) {
             renderConfigRows(root);
         } else {
@@ -2544,6 +2796,7 @@ export function mountExtensionUI(controller) {
             lastKnownWidth: controller.getSavedChartWidth?.(mode) || 0,
             lastKnownHeight: 240,
             renderedWidth: 0,
+            pendingQuotaCommits: new Map(),
         };
         instances.add(instance);
 
@@ -2648,65 +2901,17 @@ export function mountExtensionUI(controller) {
         }
 
         // Provider Settings: Generic Spend & Request Quotas
-        const getSelectedQuotaSrc = () => q(hostEl, 'quota-provider-select')?.value ||
-            controller.getSettings().providerSettings?.selectedQuotaProvider || 'chutes';
-
         const quotaProviderSel = q(hostEl, 'quota-provider-select');
-        if (quotaProviderSel) {
-            quotaProviderSel.addEventListener('change', () => {
-                controller.setSelectedQuotaProvider(quotaProviderSel.value);
-                refreshAllInstances({ skipConfigRebuild: true });
-            });
-        }
-
-        const quotaEnabledCheck = q(hostEl, 'quota-enabled');
-        if (quotaEnabledCheck) {
-            quotaEnabledCheck.addEventListener('change', () => {
-                controller.updateProviderQuotaConfig(getSelectedQuotaSrc(), { enabled: quotaEnabledCheck.checked });
-                refreshAllInstances({ skipConfigRebuild: true });
-            });
-        }
-
-        const quotaStartSel = q(hostEl, 'quota-alert-start');
-        if (quotaStartSel) {
-            quotaStartSel.addEventListener('change', () => {
-                controller.updateProviderQuotaConfig(getSelectedQuotaSrc(), { alertStartPct: Number(quotaStartSel.value) || 75 });
-                refreshAllInstances({ skipConfigRebuild: true });
-            });
-        }
-
-        const wireNumericQuotaField = (el, key, isInt = false) => {
-            if (!el) return;
-            let timer = null;
-            el.addEventListener('input', () => {
-                clearTimeout(timer);
-                timer = setTimeout(() => {
-                    const num = isInt ? Number.parseInt(el.value, 10) : Number.parseFloat(el.value);
-                    controller.updateProviderQuotaConfig(getSelectedQuotaSrc(), {
-                        [key]: Number.isFinite(num) && num > 0 ? num : null,
-                    });
-                    refreshAllInstances({ skipConfigRebuild: true });
-                }, 300);
-            });
-        };
-
-        wireNumericQuotaField(q(hostEl, 'quota-spend-limit'), 'spendLimitUsd', false);
-        wireNumericQuotaField(q(hostEl, 'quota-spend-val'), 'spendWindowValue', false);
-        wireNumericQuotaField(q(hostEl, 'quota-req-limit'), 'requestLimit', true);
-        wireNumericQuotaField(q(hostEl, 'quota-req-val'), 'requestWindowValue', false);
-
-        const spendModeSel = q(hostEl, 'quota-spend-mode');
-        if (spendModeSel) {
-            spendModeSel.addEventListener('change', () => {
-                controller.updateProviderQuotaConfig(getSelectedQuotaSrc(), { spendWindowMode: spendModeSel.value });
-                refreshAllInstances({ skipConfigRebuild: true });
-            });
-        }
-
-        const reqModeSel = q(hostEl, 'quota-req-mode');
-        if (reqModeSel) {
-            reqModeSel.addEventListener('change', () => {
-                controller.updateProviderQuotaConfig(getSelectedQuotaSrc(), { requestWindowMode: reqModeSel.value });
+        const quotaAddBtn = q(hostEl, 'quota-add-btn');
+        if (quotaAddBtn && quotaProviderSel) {
+            quotaAddBtn.addEventListener('click', () => {
+                const rawSrc = quotaProviderSel.value;
+                const cleanSrc = normalizeSource(rawSrc);
+                if (!cleanSrc || cleanSrc === 'unknown') return;
+                const existingCfg = controller.getProviderQuotaConfig(cleanSrc);
+                if (existingCfg?.enabled) return;
+                flushPendingQuotaTimers(instance);
+                controller.updateProviderQuotaConfig(cleanSrc, { enabled: true });
                 refreshAllInstances({ skipConfigRebuild: true });
             });
         }

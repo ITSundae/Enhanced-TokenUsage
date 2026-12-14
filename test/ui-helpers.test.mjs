@@ -11,13 +11,18 @@ import {
 } from '../src/constants.js';
 import {
     buildChartHatchLegendHtml,
+    buildCostTablesQuotaStatusHtml,
     buildDashboardMarkup,
+    buildQuotaProviderOptionsHtml,
+    buildQuotaTableHtml,
     computeChartSeriesForData,
     createResetAllCountdown,
     formatCacheHitPct,
+    getAvailableQuotaProviders,
     pickAposematicResetColor,
     reconcilePeriodTotals,
 } from '../src/ui.js';
+import { getAllEnabledQuotaSnapshots, getEnabledProviderQuotas } from '../src/provider-quota.js';
 import { addBucketUsage, createEmptyBucket } from '../storage.js';
 
 test('DEFAULT_DISPLAY_SETTINGS enables Session and Today by default and includes This Year', () => {
@@ -343,4 +348,115 @@ test('Batch 1 (B-05, F-10, F-07) defaults, markup, OpenRouter Peak+Flex chart se
     assert.equal(peakSeg.isPeakSegment, true);
     assert.equal(flexSeg.isFlexSegment, true);
     assert.ok(Math.abs((baseSeg.cost + flexSeg.cost + peakSeg.cost) - 0.44) < 1e-9);
+});
+
+test('Batch 2 (F-05) add-provider bar, empty & populated quota table, Cost Tables quota status, and zero-ID/copy invariants hold', () => {
+    const html = buildDashboardMarkup();
+
+    // Mirrored UI invariant: zero static DOM IDs inside buildDashboardMarkup
+    assert.doesNotMatch(html, /\sid\s*=/i);
+
+    // Privacy & copy invariants
+    assert.doesNotMatch(html, /legacy\s*subscri/i);
+    assert.doesNotMatch(html, /\(active\)/i);
+
+    // Add-provider bar with Provider dropdown + inline '+' button, no old single-provider checkbox/status
+    assert.match(html, /data-tut="quota-provider-select"/);
+    assert.match(html, /<option value="openrouter">OpenRouter<\/option>/);
+    assert.match(html, /<option value="deepseek">DeepSeek<\/option>/);
+    assert.match(html, /<option value="chutes">Chutes<\/option>/);
+    assert.match(html, /<button[^>]*data-tut="quota-add-btn"[^>]*title="Add provider quota alert"[^>]*>\+<\/button>/);
+    assert.doesNotMatch(html, /data-tut="quota-enabled"/);
+    assert.doesNotMatch(html, /data-tut="quota-fields"/);
+    assert.doesNotMatch(html, /data-tut="quota-live-status"/);
+
+    // Empty table state in unpopulated box
+    assert.match(html, /data-tut="quota-table-wrap"[\s\S]*No alerts for provider quotas or spend limits set\./);
+    assert.equal(
+        buildQuotaTableHtml([]),
+        '<div class="tut-quota-empty" data-tut="quota-empty-state">No alerts for provider quotas or spend limits set.</div>',
+    );
+
+    // Cost Tables section includes hidden-by-default live quota status block
+    const idxPeriodsStack = html.indexOf('data-tut="periods-stack"');
+    const idxConfig = html.indexOf('<b>Extension Configuration</b>');
+    const idxCostStatus = html.indexOf('data-tut="cost-tables-quota-status"');
+    assert.ok(idxPeriodsStack > 0 && idxCostStatus > idxPeriodsStack && idxCostStatus < idxConfig);
+    assert.match(html, /data-tut="cost-tables-quota-status"[^>]*style="display:none;"/);
+
+    // Provider options helper disables already-added providers without adding "(active)"
+    const providers = getAvailableQuotaProviders();
+    assert.ok(providers.some(p => p.source === 'openrouter' && p.label === 'OpenRouter'));
+    const optsHtml = buildQuotaProviderOptionsHtml(providers, new Set(['openrouter']));
+    assert.match(optsHtml, /<option value="openrouter" disabled>OpenRouter<\/option>/);
+    assert.doesNotMatch(optsHtml, /\(active\)/i);
+
+    // Populated 5-column table with 2-row merged entries
+    const sampleSettings = {
+        providerQuotas: {
+            openrouter: {
+                enabled: true,
+                alertStartPct: 90,
+                spendLimitUsd: 25,
+                spendWindowMode: 'rolling-hours',
+                spendWindowValue: 12,
+                requestLimit: 500,
+                requestWindowMode: 'daily-utc',
+                requestWindowValue: null,
+            },
+            chutes: {
+                enabled: true,
+                alertStartPct: 75,
+                spendLimitUsd: null,
+                spendWindowMode: 'rolling-hours',
+                spendWindowValue: null,
+                requestLimit: null,
+                requestWindowMode: 'daily-local',
+                requestWindowValue: null,
+            },
+        },
+        providerQuotaState: {
+            openrouter: {
+                events: [
+                    [new Date('2026-12-14T08:00:00Z').getTime(), 5.0],
+                    [new Date('2026-12-14T09:00:00Z').getTime(), 7.5],
+                ],
+            },
+        },
+    };
+
+    const enabledEntries = getEnabledProviderQuotas(sampleSettings.providerQuotas);
+    const tableHtml = buildQuotaTableHtml(enabledEntries);
+
+    assert.doesNotMatch(tableHtml, /\sid\s*=/i);
+    assert.doesNotMatch(tableHtml, /legacy\s*subscri/i);
+    assert.match(tableHtml, /<th[^>]*class="tut-quota-col-provider"[^>]*><\/th>/);
+    assert.match(tableHtml, /<th[^>]*>Quota<\/th>/);
+    assert.match(tableHtml, /<th[^>]*>Window<\/th>/);
+    assert.match(tableHtml, /<th[^>]*>Period<\/th>/);
+    assert.match(tableHtml, /<th[^>]*>Alert Window<\/th>/);
+
+    // Col 1 & Col 5 rowspan="2", remove '×', '$', 'USD', 'requests', 'Not Set', and Period options
+    assert.match(tableHtml, /<td rowspan="2" class="tut-quota-cell-provider">[\s\S]*data-tut-quota-remove="openrouter"[^>]*>×<\/button>[\s\S]*OpenRouter/);
+    assert.match(tableHtml, /<td rowspan="2" class="tut-quota-cell-alert">[\s\S]*<option value="90" selected>90%<\/option>/);
+    assert.match(tableHtml, /placeholder="Not Set"/);
+    assert.match(tableHtml, /<span class="tut-price-prefix" aria-hidden="true">\$<\/span>[\s\S]*data-tut-quota-field="spendLimitUsd"[\s\S]*<span class="tut-price-suffix" aria-hidden="true">USD<\/span>/);
+    assert.match(tableHtml, /data-tut-quota-field="requestLimit"[\s\S]*<span class="tut-price-suffix" aria-hidden="true">requests<\/span>/);
+    assert.match(tableHtml, />Rolling Hours</);
+    assert.match(tableHtml, />Rolling Days</);
+    assert.match(tableHtml, />Daily \(UTC\)</);
+    assert.match(tableHtml, />Daily \(Local\)</);
+    // Daily modes disable/mute the Window input box
+    assert.match(tableHtml, /tut-quota-window-box is-disabled" data-tut-quota-win-wrap="requests"[\s\S]*data-tut-quota-field="requestWindowValue"[^>]*disabled/);
+
+    // Cost Tables quota status summary
+    assert.equal(buildCostTablesQuotaStatusHtml([]), '');
+    const snapshots = getAllEnabledQuotaSnapshots(sampleSettings, new Date('2026-12-14T10:00:00Z'));
+    const statusHtml = buildCostTablesQuotaStatusHtml(snapshots);
+    assert.doesNotMatch(statusHtml, /\sid\s*=/i);
+    assert.match(statusHtml, /OpenRouter:/);
+    assert.match(statusHtml, /\$12\.50 \/ \$25\.00 \(50%\)/);
+    assert.match(statusHtml, /2 \/ 500 requests \(0%\)/);
+    assert.match(statusHtml, /Chutes:/);
+    assert.match(statusHtml, /No limits set/);
 });

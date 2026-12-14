@@ -211,6 +211,49 @@ export function getProviderQuotaSnapshot(rawState, rawConfig = {}, now = new Dat
     };
 }
 
+export function getProviderDisplayLabel(source) {
+    const clean = normalizeSource(source);
+    if (SOURCE_METADATA[clean]?.label) {
+        return SOURCE_METADATA[clean].label;
+    }
+    return clean.charAt(0).toUpperCase() + clean.slice(1);
+}
+
+export function getEnabledProviderQuotas(providerQuotas) {
+    if (!providerQuotas || typeof providerQuotas !== 'object') return [];
+    const bySource = new Map();
+    for (const [rawSrc, rawCfg] of Object.entries(providerQuotas)) {
+        const clean = normalizeSource(rawSrc);
+        if (!clean || clean === 'unknown') continue;
+        // Prefer canonical key if both an alias and canonical key exist.
+        if (!bySource.has(clean) || rawSrc === clean) {
+            bySource.set(clean, {
+                source: clean,
+                rawKey: rawSrc,
+                label: getProviderDisplayLabel(clean),
+                config: sanitizeProviderQuotaConfig(rawCfg),
+            });
+        }
+    }
+    return Array.from(bySource.values())
+        .filter(entry => entry.config.enabled)
+        .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+export function getAllEnabledQuotaSnapshots(settings, now = new Date()) {
+    const quotas = settings?.providerQuotas;
+    const states = settings?.providerQuotaState || {};
+    return getEnabledProviderQuotas(quotas).map(({ source, rawKey, label, config }) => {
+        const state = states[source] || (rawKey && rawKey !== source ? states[rawKey] : undefined);
+        return {
+            source,
+            label,
+            config,
+            snapshot: getProviderQuotaSnapshot(state, config, now),
+        };
+    });
+}
+
 /**
  * Record a provider generation event and evaluate progressive quota milestones
  * (`50% -> 75% -> 90% -> 95% -> 100%` starting from `config.alertStartPct`).
@@ -222,8 +265,7 @@ export function recordProviderQuotaEvent(rawState, {
     config: rawConfig = {},
 } = {}) {
     const cleanSource = normalizeSource(source);
-    const providerLabel = SOURCE_METADATA[cleanSource]?.label ||
-        (cleanSource.charAt(0).toUpperCase() + cleanSource.slice(1));
+    const providerLabel = getProviderDisplayLabel(cleanSource);
     const cfg = sanitizeProviderQuotaConfig(rawConfig);
     const state = sanitizeProviderQuotaState(rawState, cfg, now);
     const nowMs = now.getTime();

@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {
     createDefaultProviderQuotaConfig,
     createEmptyProviderQuotaState,
+    getAllEnabledQuotaSnapshots,
+    getEnabledProviderQuotas,
+    getProviderDisplayLabel,
     getProviderQuotaSnapshot,
     migrateLegacyChutesQuota,
     recordProviderQuotaEvent,
@@ -187,4 +190,73 @@ test('migrateLegacyChutesQuota migrates v2.1.0 Chutes settings into generic prov
     assert.equal(settings.providerQuotas.chutes.requestLimit, 250);
     assert.equal(settings.providerQuotas.chutes.requestWindowMode, 'daily-utc');
     assert.equal(settings.providerQuotaState.chutes.events.length, 1);
+});
+
+test('getEnabledProviderQuotas and getAllEnabledQuotaSnapshots list enabled providers sorted with computed window totals', () => {
+    const now = new Date('2026-12-14T10:00:00Z');
+    const settings = {
+        providerQuotas: {
+            openrouter: {
+                enabled: true,
+                alertStartPct: 75,
+                spendLimitUsd: 20,
+                spendWindowMode: 'rolling-hours',
+                spendWindowValue: 24,
+                requestLimit: null,
+                requestWindowMode: 'daily-utc',
+                requestWindowValue: null,
+            },
+            deepseek: {
+                enabled: false,
+                spendLimitUsd: 10,
+            },
+            anthropic: {
+                enabled: true,
+                alertStartPct: 90,
+                spendLimitUsd: null,
+                spendWindowMode: 'rolling-hours',
+                spendWindowValue: null,
+                requestLimit: 100,
+                requestWindowMode: 'daily-utc',
+                requestWindowValue: null,
+            },
+        },
+        providerQuotaState: {
+            openrouter: {
+                events: [
+                    [new Date('2026-12-14T08:00:00Z').getTime(), 5.0],
+                    [new Date('2026-12-12T08:00:00Z').getTime(), 99.0],
+                ],
+            },
+            anthropic: {
+                events: [
+                    [new Date('2026-12-14T01:00:00Z').getTime(), 0.5],
+                    [new Date('2026-12-14T02:00:00Z').getTime(), 0.5],
+                ],
+            },
+        },
+    };
+
+    assert.deepEqual(getEnabledProviderQuotas({}), []);
+    assert.equal(getProviderDisplayLabel('openrouter'), 'OpenRouter');
+    assert.equal(getProviderDisplayLabel('anthropic'), 'Claude');
+
+    const enabled = getEnabledProviderQuotas(settings.providerQuotas);
+    assert.deepEqual(enabled.map(e => [e.source, e.label]), [
+        ['claude', 'Claude'],
+        ['openrouter', 'OpenRouter'],
+    ]);
+
+    const snapshots = getAllEnabledQuotaSnapshots(settings, now);
+    assert.equal(snapshots.length, 2);
+
+    assert.equal(snapshots[0].source, 'claude');
+    assert.equal(snapshots[0].snapshot.requests, 2);
+    assert.equal(snapshots[0].snapshot.requestLimit, 100);
+    assert.equal(snapshots[0].snapshot.requestPct, 2);
+
+    assert.equal(snapshots[1].source, 'openrouter');
+    assert.ok(Math.abs(snapshots[1].snapshot.spendUsd - 5.0) < 1e-9);
+    assert.equal(snapshots[1].snapshot.spendLimitUsd, 20);
+    assert.ok(Math.abs(snapshots[1].snapshot.spendPct - 25) < 1e-9);
 });

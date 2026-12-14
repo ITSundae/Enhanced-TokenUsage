@@ -4,7 +4,7 @@
 
 export const EXTENSION_NAME = 'token-usage-tracker';
 export const EXTENSION_DISPLAY_NAME = 'Token Usage Tracker';
-export const EXTENSION_VERSION = '2.3.0';
+export const EXTENSION_VERSION = '2.4.0';
 
 export const DEFAULT_OPTIONS = {
     openRouterFlex: false,
