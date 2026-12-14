@@ -789,7 +789,7 @@
 
 .tut-quota-table {
   width: 100%;
-  min-width: 580px;
+  min-width: 540px;
   table-layout: fixed;
   border-collapse: collapse;
   font-size: 12.5px;
@@ -800,17 +800,14 @@
   max-width: 120px;
 }
 
-.tut-quota-col-quota {
-  width: 32%;
-}
-
+.tut-quota-col-quota,
 .tut-quota-col-window,
 .tut-quota-col-period {
   width: auto;
 }
 
 .tut-quota-col-alert {
-  width: 86px;
+  width: 98px;
 }
 
 .tut-quota-table thead th {
@@ -864,7 +861,7 @@
 .tut-quota-provider-name {
   display: block;
   font-weight: 600;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.25;
   white-space: normal;
   overflow-wrap: break-word;
@@ -961,6 +958,8 @@
   width: 100%;
   min-width: 0;
   height: 30px;
+  min-height: 30px;
+  margin: 0;
   box-sizing: border-box;
   padding: 0 7px;
   gap: 4px;
@@ -1001,6 +1000,8 @@
   min-width: 0;
   max-width: 100%;
   height: 30px;
+  min-height: 30px;
+  margin: 0;
   box-sizing: border-box;
   font-size: 12px;
   line-height: 1.2;
