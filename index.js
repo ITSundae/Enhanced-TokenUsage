@@ -31,7 +31,7 @@ import {
     normalizeSource,
     stripRoutingVariant,
 } from './src/constants.js';
-import { getDeepSeekPeakStatus } from './src/deepseek-peak.js';
+import { getDeepSeekPeakStatus, isDeepSeekUpstream, normalizeDeepSeekBannerMode } from './src/deepseek-peak.js';
 import {
     createDefaultProviderQuotaConfig,
     getProviderQuotaSnapshot,
@@ -147,6 +147,7 @@ function loadSettings() {
             settings.display[k] = v;
         }
     }
+    settings.display.showChart = settings.display.showChart !== false;
     if (!settings.providerSettings || typeof settings.providerSettings !== 'object') {
         settings.providerSettings = structuredClone(DEFAULT_PROVIDER_SETTINGS);
     }
@@ -161,6 +162,9 @@ function loadSettings() {
             settings.providerSettings.deepseek[k] = v;
         }
     }
+    settings.providerSettings.deepseek.bannerMode = normalizeDeepSeekBannerMode(
+        settings.providerSettings.deepseek.bannerMode,
+    );
     migrateLegacyChutesQuota(settings);
     if (!settings.providerQuotas || typeof settings.providerQuotas !== 'object') {
         settings.providerQuotas = {};
@@ -271,9 +275,11 @@ function getActiveSourceInfo() {
     };
 }
 
-function maybeNotifyDeepSeekPeak({ source, timestamp = new Date() } = {}) {
+function maybeNotifyDeepSeekPeak({ source, upstreamProvider = null, timestamp = new Date() } = {}) {
     const normalized = normalizeSource(source);
-    if (normalized !== 'deepseek') return;
+    const isDirectDeepSeek = normalized === 'deepseek';
+    const isOpenRouterDeepSeek = normalized === 'openrouter' && isDeepSeekUpstream(upstreamProvider);
+    if (!isDirectDeepSeek && !isOpenRouterDeepSeek) return;
 
     const settings = getSettings();
     const mode = settings.options?.peakNotifyMode || 'window';
@@ -294,8 +300,11 @@ function maybeNotifyDeepSeekPeak({ source, timestamp = new Date() } = {}) {
         saveSettings();
 
         if (globalThis.toastr?.warning) {
+            const message = isOpenRouterDeepSeek
+                ? `OpenRouter routed via DeepSeek during Peak Surcharge (+100% / 2× rate). Normal pricing resumes in ${peak.countdown}.`
+                : `DeepSeek Peak Surcharge is active (+100% / 2× rate). Normal pricing resumes in ${peak.countdown}.`;
             globalThis.toastr.warning(
-                `DeepSeek Peak Surcharge is active (+100% / 2× rate). Normal pricing resumes in ${peak.countdown}.`,
+                message,
                 'Token Usage Tracker · Peak Surcharge',
                 { timeOut: 6000, preventDuplicates: true },
             );
@@ -550,7 +559,8 @@ function recordUsage(inputTokens, outputTokens, _chatId = null, modelId = null, 
     const cachedNum = Math.max(0, Number(metadata?.cachedInput) || 0);
     const outputNum = Math.max(0, Number(outputTokens) || 0);
     const costNum = Number.isFinite(metadata?.cost) && metadata.cost >= 0 ? metadata.cost : null;
-    const isPeak = source === 'deepseek' &&
+    const isOpenRouterDeepSeek = source === 'openrouter' && isDeepSeekUpstream(metadata?.upstreamProvider);
+    const isPeak = (source === 'deepseek' || isOpenRouterDeepSeek) &&
         getDeepSeekPeakStatus(now, settings.holidayCache, settings.providerSettings?.deepseek).isPeak;
 
     let isFlex = Boolean(metadata?.isFlex);
@@ -638,6 +648,14 @@ function recordUsage(inputTokens, outputTokens, _chatId = null, modelId = null, 
 
     persistUsage();
     eventSource.emit('tokenUsageUpdated', getUsageStats());
+
+    if (isOpenRouterDeepSeek) {
+        maybeNotifyDeepSeekPeak({
+            source,
+            upstreamProvider: metadata?.upstreamProvider,
+            timestamp: now,
+        });
+    }
 
     const autoRefreshMode = settings.options?.pricingAutoRefresh || DEFAULT_OPTIONS.pricingAutoRefresh;
     if (
@@ -792,6 +810,14 @@ function resetSession() {
     usageRuntime.session = createEmptyBucket({ startTime: new Date().toISOString(), models: {} });
     persistUsage();
     eventSource.emit('tokenUsageUpdated', getUsageStats());
+
+    if (isOpenRouterDeepSeek) {
+        maybeNotifyDeepSeekPeak({
+            source,
+            upstreamProvider: metadata?.upstreamProvider,
+            timestamp: now,
+        });
+    }
 }
 
 function resetAllUsage() {
@@ -801,6 +827,14 @@ function resetAllUsage() {
     settings.providerQuotaState = {};
     persistUsage();
     eventSource.emit('tokenUsageUpdated', getUsageStats());
+
+    if (isOpenRouterDeepSeek) {
+        maybeNotifyDeepSeekPeak({
+            source,
+            upstreamProvider: metadata?.upstreamProvider,
+            timestamp: now,
+        });
+    }
 }
 
 function exportUsageCsv() {

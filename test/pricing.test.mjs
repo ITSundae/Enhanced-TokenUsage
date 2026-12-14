@@ -504,3 +504,63 @@ test('refreshAllPricing preserves customPeak and customFlex overrides alongside 
     assert.equal(or.flexCacheRead, 0.2);
     assert.equal(or.flexOut, 3.2);
 });
+
+test('evaluateBucketFinancials splits apiPeakShare for OpenRouter DeepSeek Peak turns while preserving Flex splitting', () => {
+    // 1. OpenRouter bucket with Normal (1M tokens, $0.01) + Peak via DeepSeek upstream (1M tokens, $0.02)
+    const orPeakBucket = createEmptyBucket();
+    addBucketUsage(orPeakBucket, {
+        input: 800_000,
+        cachedInput: 400_000,
+        output: 200_000,
+        cost: 0.01,
+        isPeak: false,
+        subProvider: 'DeepSeek',
+    });
+    addBucketUsage(orPeakBucket, {
+        input: 800_000,
+        cachedInput: 400_000,
+        output: 200_000,
+        cost: 0.02,
+        isPeak: true,
+        subProvider: 'DeepSeek',
+    });
+
+    const finPeak = evaluateBucketFinancials(orPeakBucket, 'openrouter::deepseek/deepseek-v4-pro', {});
+    assert.equal(finPeak.normalTokens, 1_000_000);
+    assert.equal(finPeak.peakTokens, 1_000_000);
+    assert.ok(Math.abs(finPeak.cost - 0.03) < 1e-9);
+    assert.ok(Math.abs(finPeak.peakCost - 0.015) < 1e-9);
+    assert.ok(Math.abs(finPeak.normalCost - 0.015) < 1e-9);
+
+    // 2. OpenRouter bucket combining Peak (DeepSeek) + Flex (DeepInfra) preserves both Peak and Flex splits
+    const orMixedBucket = createEmptyBucket();
+    addBucketUsage(orMixedBucket, {
+        input: 500_000,
+        cachedInput: 0,
+        output: 500_000,
+        cost: 0.04,
+        isPeak: true,
+        isFlex: false,
+        subProvider: 'DeepSeek',
+    });
+    addBucketUsage(orMixedBucket, {
+        input: 500_000,
+        cachedInput: 0,
+        output: 500_000,
+        cost: 0.01,
+        isPeak: false,
+        isFlex: true,
+        subProvider: 'DeepInfra',
+    });
+
+    const finMixed = evaluateBucketFinancials(orMixedBucket, 'openrouter::deepseek/deepseek-v4-pro', {});
+    assert.equal(finMixed.peakTokens, 1_000_000);
+    assert.equal(finMixed.normalTokens, 1_000_000);
+    assert.equal(finMixed.flexTokens, 1_000_000);
+    assert.equal(finMixed.standardTokens, 1_000_000);
+    assert.ok(Math.abs(finMixed.cost - 0.05) < 1e-9);
+    assert.ok(Math.abs(finMixed.peakCost - 0.025) < 1e-9);
+    assert.ok(Math.abs(finMixed.normalCost - 0.025) < 1e-9);
+    assert.ok(Math.abs(finMixed.flexCost - 0.025) < 1e-9);
+    assert.ok(Math.abs(finMixed.standardCost - 0.025) < 1e-9);
+});

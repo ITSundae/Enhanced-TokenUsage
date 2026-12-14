@@ -4,11 +4,13 @@ import { readFileSync } from 'node:fs';
 import {
     DEFAULT_DISPLAY_SETTINGS,
     DEFAULT_OPTIONS,
+    DEFAULT_PROVIDER_SETTINGS,
     EXTENSION_DISPLAY_NAME,
     EXTENSION_VERSION,
     PERIOD_DEFS,
 } from '../src/constants.js';
 import {
+    buildChartHatchLegendHtml,
     buildDashboardMarkup,
     computeChartSeriesForData,
     createResetAllCountdown,
@@ -217,8 +219,10 @@ test('computeChartSeriesForData supports 24H hourly mode and green OpenRouter Fl
 
 test('Wave 2 defaults, dashboard layout, About drawer, and copy invariants hold', () => {
     const manifest = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     assert.equal(EXTENSION_DISPLAY_NAME, manifest.display_name);
     assert.equal(EXTENSION_VERSION, manifest.version);
+    assert.equal(pkg.version, manifest.version);
     assert.equal(DEFAULT_OPTIONS.pricingAutoRefresh, 'daily');
     assert.equal(DEFAULT_OPTIONS.openRouterForceProviderFlex, true);
 
@@ -262,4 +266,81 @@ test('Wave 2 defaults, dashboard layout, About drawer, and copy invariants hold'
     assert.doesNotMatch(html, /Tokenizer:/i);
     assert.doesNotMatch(html, /Flex\s*\(:floor\)/i);
     assert.doesNotMatch(html, /Flex Pricing\s*\(:floor\)/i);
+});
+
+test('Batch 1 (B-05, F-10, F-07) defaults, markup, OpenRouter Peak+Flex chart segments, and Peak legend copy hold', () => {
+    assert.equal(DEFAULT_DISPLAY_SETTINGS.showChart, true);
+    assert.equal(DEFAULT_PROVIDER_SETTINGS.deepseek.bannerMode, 'peak_and_holiday');
+
+    const html = buildDashboardMarkup();
+    const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+
+    // Mirrored UI invariant: zero static DOM IDs
+    assert.doesNotMatch(html, /\sid\s*=/i);
+
+    // F-07: Show Chart toggle placed right before Displayed Cost Tables
+    const idxShowChart = html.indexOf('data-tut="disp-show-chart"');
+    const idxDisplayedTables = html.indexOf('Displayed Cost Tables');
+    assert.ok(idxShowChart > 0);
+    assert.ok(idxDisplayedTables > idxShowChart);
+
+    // F-07: Force Provider Order flush alignment (no .tut-child-option indentation) while hidden when :floor is off
+    assert.match(html, /<div data-tut="openrouter-force-provider-wrap" style="display:none;">/);
+    assert.doesNotMatch(html, /tut-child-option/);
+    assert.doesNotMatch(css, /\.tut-child-option\b/);
+
+    // F-10: DeepSeek Banner Display dropdown with exact options
+    assert.match(html, /data-tut="opt-deepseek-banner-mode"/);
+    assert.match(html, /value="peak_and_holiday">Peak &amp; Holiday<\/option>/);
+    assert.match(html, /value="peak_only">Peak Only<\/option>/);
+    assert.match(html, /value="always">Always<\/option>/);
+    assert.match(html, /value="off">Off<\/option>/);
+
+    // F-07: Chart header legend reads "Peak" without "(2×)"
+    const hatchHtml = buildChartHatchLegendHtml({ hasPeakSegments: true, hasFlexSegments: true });
+    assert.match(hatchHtml, /<span class="tut-legend-hatch-swatch"><\/span>Peak<\/span>/);
+    assert.match(hatchHtml, /<span class="tut-legend-flex-swatch"><\/span>Flex<\/span>/);
+    assert.doesNotMatch(hatchHtml.replace(/title="[^"]*"/g, ''), /Peak\s*\(2/i);
+
+    // B-05: OpenRouter bucket with Normal + Flex + Peak renders solid, Flex, and amber Peak hatched segments
+    const orBucket = createEmptyBucket();
+    addBucketUsage(orBucket, { input: 100_000, output: 20_000, cost: 0.12, isPeak: false, isFlex: false, subProvider: 'DeepInfra' });
+    addBucketUsage(orBucket, { input: 100_000, output: 20_000, cost: 0.08, isPeak: false, isFlex: true, subProvider: 'DeepInfra' });
+    addBucketUsage(orBucket, { input: 100_000, output: 20_000, cost: 0.24, isPeak: true, isFlex: false, subProvider: 'DeepSeek' });
+
+    const now = new Date(2026, 11, 2, 12, 0, 0);
+    const getDayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+    const series = computeChartSeriesForData({
+        byDay: {
+            [getDayKey(now)]: {
+                input: 300_000,
+                output: 60_000,
+                total: 360_000,
+                messageCount: 3,
+                models: { 'openrouter::deepseek/deepseek-v4-pro': orBucket },
+            },
+        },
+        rangeDays: 7,
+        settings: {},
+        getDayKey,
+        getModelColor: () => '#6366f1',
+        hiddenModels: new Set(),
+        now,
+    });
+
+    assert.equal(series.hasPeakSegments, true);
+    assert.equal(series.hasFlexSegments, true);
+    const pt = series.points[series.points.length - 1];
+    assert.equal(pt.segments.length, 3);
+    const baseSeg = pt.segments.find(s => s.hatchType === null);
+    const flexSeg = pt.segments.find(s => s.hatchType === 'flex');
+    const peakSeg = pt.segments.find(s => s.hatchType === 'peak');
+    assert.ok(baseSeg && flexSeg && peakSeg);
+    assert.equal(baseSeg.tokens, 120_000);
+    assert.equal(flexSeg.tokens, 120_000);
+    assert.equal(peakSeg.tokens, 120_000);
+    assert.equal(peakSeg.isPeakSegment, true);
+    assert.equal(flexSeg.isFlexSegment, true);
+    assert.ok(Math.abs((baseSeg.cost + flexSeg.cost + peakSeg.cost) - 0.44) < 1e-9);
 });

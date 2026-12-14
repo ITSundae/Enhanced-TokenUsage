@@ -21,7 +21,7 @@ import {
     formatHourSlot,
     formatSyncedTimestamp,
 } from './date-format.js';
-import { getDeepSeekPeakStatus, shouldDisplayDeepSeekBanner } from './deepseek-peak.js';
+import { getDeepSeekPeakStatus, normalizeDeepSeekBannerMode, shouldDisplayDeepSeekBanner } from './deepseek-peak.js';
 import { QUOTA_MILESTONES } from './provider-quota.js';
 import { evaluateBucketFinancials, resolveCompositePrice } from './pricing.js';
 
@@ -460,58 +460,67 @@ export function computeChartSeriesForData({
                 visibleCost += fin.cost;
 
                 const color = getModelColor(modelKey);
-                if (parsed.source === 'deepseek' && (fin.peakTokens > 0 || fin.peakCost > 0)) {
-                    hasPeakSegments = true;
-                    if (fin.normalTokens > 0 || fin.normalCost > 0) {
+                const hasPeak = fin.peakTokens > 0 || fin.peakCost > 0;
+                const hasFlex = parsed.source === 'openrouter' && (fin.flexTokens > 0 || fin.flexCost > 0);
+
+                if (hasPeak || hasFlex) {
+                    const peakTokens = hasPeak ? Math.min(tokens, fin.peakTokens || 0) : 0;
+                    const peakCost = hasPeak ? Math.min(fin.cost, fin.peakCost || 0) : 0;
+                    const remainingTokensAfterPeak = Math.max(0, tokens - peakTokens);
+                    const remainingCostAfterPeak = Math.max(0, fin.cost - peakCost);
+
+                    const rawFlexTokens = hasFlex ? (fin.flexTokens || 0) : 0;
+                    const flexTokens = hasFlex ? Math.min(remainingTokensAfterPeak, rawFlexTokens) : 0;
+                    const flexCost = hasFlex
+                        ? (rawFlexTokens > 0
+                            ? Math.min(remainingCostAfterPeak, (fin.flexCost || 0) * (flexTokens / rawFlexTokens))
+                            : Math.min(remainingCostAfterPeak, fin.flexCost || 0))
+                        : 0;
+
+                    const baseTokens = Math.max(0, tokens - peakTokens - flexTokens);
+                    const baseCost = Math.max(0, fin.cost - peakCost - flexCost);
+
+                    if (baseTokens > 0 || baseCost > 0) {
                         segments.push({
                             modelKey,
                             hatchType: null,
                             isPeakSegment: false,
                             isFlexSegment: false,
-                            tokens: fin.normalTokens,
-                            cost: fin.normalCost,
+                            tokens: baseTokens,
+                            cost: baseCost,
                             modelTotalTokens: tokens,
                             modelTotalCost: fin.cost,
                             color,
                         });
                     }
-                    segments.push({
-                        modelKey,
-                        hatchType: 'peak',
-                        isPeakSegment: true,
-                        isFlexSegment: false,
-                        tokens: fin.peakTokens,
-                        cost: fin.peakCost,
-                        modelTotalTokens: tokens,
-                        modelTotalCost: fin.cost,
-                        color,
-                    });
-                } else if (parsed.source === 'openrouter' && (fin.flexTokens > 0 || fin.flexCost > 0)) {
-                    hasFlexSegments = true;
-                    if (fin.standardTokens > 0 || fin.standardCost > 0) {
+                    if (hasFlex && (flexTokens > 0 || flexCost > 0)) {
+                        hasFlexSegments = true;
                         segments.push({
                             modelKey,
-                            hatchType: null,
+                            hatchType: 'flex',
                             isPeakSegment: false,
-                            isFlexSegment: false,
-                            tokens: fin.standardTokens,
-                            cost: fin.standardCost,
+                            isFlexSegment: true,
+                            tokens: flexTokens,
+                            cost: flexCost,
                             modelTotalTokens: tokens,
                             modelTotalCost: fin.cost,
                             color,
                         });
                     }
-                    segments.push({
-                        modelKey,
-                        hatchType: 'flex',
-                        isPeakSegment: false,
-                        isFlexSegment: true,
-                        tokens: fin.flexTokens,
-                        cost: fin.flexCost,
-                        modelTotalTokens: tokens,
-                        modelTotalCost: fin.cost,
-                        color,
-                    });
+                    if (hasPeak) {
+                        hasPeakSegments = true;
+                        segments.push({
+                            modelKey,
+                            hatchType: 'peak',
+                            isPeakSegment: true,
+                            isFlexSegment: false,
+                            tokens: peakTokens,
+                            cost: peakCost,
+                            modelTotalTokens: tokens,
+                            modelTotalCost: fin.cost,
+                            color,
+                        });
+                    }
                 } else {
                     segments.push({
                         modelKey,
@@ -554,6 +563,21 @@ export function computeChartSeriesForData({
         .map(([modelKey]) => modelKey);
 
     return { points, legendModels, hasPeakSegments, hasFlexSegments, isHourly };
+}
+
+/**
+ * Build the chart header hatch legend HTML for active Peak and Flex segments.
+ * @param {{ hasPeakSegments?: boolean, hasFlexSegments?: boolean }} [flags]
+ * @returns {string}
+ */
+export function buildChartHatchLegendHtml({ hasPeakSegments = false, hasFlexSegments = false } = {}) {
+    const peakKeyHtml = hasPeakSegments
+        ? '<span class="tut-legend-peak-note" title="Amber hatched segment represents DeepSeek Peak (2x) usage"><span class="tut-legend-hatch-swatch"></span>Peak</span>'
+        : '';
+    const flexKeyHtml = hasFlexSegments
+        ? '<span class="tut-legend-flex-note" title="Green hatched segment represents OpenRouter Flex pricing usage"><span class="tut-legend-flex-swatch"></span>Flex</span>'
+        : '';
+    return peakKeyHtml + flexKeyHtml;
 }
 
 // --- Shared Tooltip ---
@@ -822,6 +846,14 @@ export function buildDashboardMarkup() {
                         <div class="tut-config-section">
                             <div class="tut-section-title">Display Settings</div>
 
+                            <label class="tut-option-check">
+                                <input type="checkbox" data-tut="disp-show-chart">
+                                <span class="tut-check-content">
+                                    <span class="tut-check-title">Show Chart</span>
+                                    <span class="tut-control-desc">Display the interactive usage and cost chart above the Cost Tables.</span>
+                                </span>
+                            </label>
+
                             <div class="tut-config-block">
                                 <div class="tut-field-subtitle">Displayed Cost Tables</div>
                                 <div class="tut-period-toggles">${periodToggleHtml}</div>
@@ -1017,7 +1049,7 @@ export function buildDashboardMarkup() {
                         </div>
 
                         <!-- DeepSeek -->
-                        <div class="tut-config-section">
+                        <div class="tut-config-section" data-tut="provider-deepseek-section">
                             <div class="tut-section-title">DeepSeek</div>
                             <div class="tut-select-group">
                                 <label class="tut-peak-alert-label">Peak Alert</label>
@@ -1025,6 +1057,15 @@ export function buildDashboardMarkup() {
                                     <option value="window">Once per peak window</option>
                                     <option value="every">Every message during peak</option>
                                     <option value="off">Off (banner only)</option>
+                                </select>
+                            </div>
+                            <div class="tut-select-group">
+                                <label class="tut-peak-alert-label">Banner Display</label>
+                                <select data-tut="opt-deepseek-banner-mode" title="Control when the DeepSeek Peak / Normal Pricing banner appears">
+                                    <option value="peak_and_holiday">Peak &amp; Holiday</option>
+                                    <option value="peak_only">Peak Only</option>
+                                    <option value="always">Always</option>
+                                    <option value="off">Off</option>
                                 </select>
                             </div>
                             <label class="tut-option-check">
@@ -1053,7 +1094,7 @@ export function buildDashboardMarkup() {
                                     <span class="tut-control-desc">Sends requests via <code>:floor</code>, routing to the lowest-cost provider. May use Flex pricing, when available.</span>
                                 </span>
                             </label>
-                            <div class="tut-child-option" data-tut="openrouter-force-provider-wrap" style="display:none;">
+                            <div data-tut="openrouter-force-provider-wrap" style="display:none;">
                                 <label class="tut-option-check">
                                     <input type="checkbox" data-tut="opt-openrouter-force-provider">
                                     <span class="tut-check-content">
@@ -1376,17 +1417,22 @@ export function mountExtensionUI(controller) {
 
         const sourceInfo = controller.getActiveSourceInfo();
         const stats = controller.getStats();
-        if (!shouldDisplayDeepSeekBanner(sourceInfo, stats)) {
+        const settings = controller.getSettings();
+        const dsSettings = settings.providerSettings?.deepseek || {};
+        const peak = getDeepSeekPeakStatus(new Date(), settings.holidayCache, {
+            ...dsSettings,
+            timeFormat: settings.display?.timeFormat || '12h',
+        });
+
+        if (!shouldDisplayDeepSeekBanner(sourceInfo, stats, {
+            bannerMode: dsSettings.bannerMode,
+            peakStatus: peak,
+        })) {
             banner.style.display = 'none';
             banner.classList.remove('is-peak', 'is-offpeak', 'is-exception');
             return;
         }
 
-        const settings = controller.getSettings();
-        const peak = getDeepSeekPeakStatus(new Date(), settings.holidayCache, {
-            ...(settings.providerSettings?.deepseek || {}),
-            timeFormat: settings.display?.timeFormat || '12h',
-        });
         const isException = peak.promoActive || peak.reason === 'holiday';
 
         banner.style.display = 'flex';
@@ -1423,12 +1469,22 @@ export function mountExtensionUI(controller) {
 
     function renderChartForInstance(instance) {
         const { root } = instance;
+        const chartCard = q(root, 'chart-card');
+        const settings = controller.getSettings();
+        const showChart = settings.display?.showChart !== false;
+        if (chartCard) {
+            chartCard.style.display = showChart ? 'flex' : 'none';
+        }
+        if (!showChart) {
+            hideDayTooltip();
+            return;
+        }
+
         const canvas = q(root, 'chart-canvas');
         const legendEl = q(root, 'chart-legend');
         const hatchLegendEl = q(root, 'chart-hatch-legend');
         if (!canvas) return;
 
-        const settings = controller.getSettings();
         const metric = settings.options?.chartMetric === 'cost' ? 'cost' : 'tokens';
         const range = Number(settings.options?.chartRange) || 30;
         const isCurrency = metric === 'cost';
@@ -1442,16 +1498,11 @@ export function mountExtensionUI(controller) {
 
         const { points, legendModels, hasPeakSegments, hasFlexSegments, isHourly } = computeChartSeries(range);
 
-        const peakKeyHtml = hasPeakSegments
-            ? '<span class="tut-legend-peak-note" title="Amber hatched segment represents DeepSeek Peak (2x) usage"><span class="tut-legend-hatch-swatch"></span>Peak (2&times;)</span>'
-            : '';
-        const flexKeyHtml = hasFlexSegments
-            ? '<span class="tut-legend-flex-note" title="Green hatched segment represents OpenRouter Flex pricing usage"><span class="tut-legend-flex-swatch"></span>Flex</span>'
-            : '';
+        const hatchHtml = buildChartHatchLegendHtml({ hasPeakSegments, hasFlexSegments });
         if (hatchLegendEl) {
-            if (peakKeyHtml || flexKeyHtml) {
+            if (hatchHtml) {
                 hatchLegendEl.style.display = 'inline-flex';
-                hatchLegendEl.innerHTML = peakKeyHtml + flexKeyHtml;
+                hatchLegendEl.innerHTML = hatchHtml;
             } else {
                 hatchLegendEl.style.display = 'none';
                 hatchLegendEl.innerHTML = '';
@@ -1652,9 +1703,8 @@ export function mountExtensionUI(controller) {
                             : (b.modelTotalTokens - a.modelTotalTokens);
                         if (modelCmp !== 0) return modelCmp;
                         if (a.modelKey !== b.modelKey) return a.modelKey.localeCompare(b.modelKey);
-                        const aHatched = a.hatchType ? 1 : 0;
-                        const bHatched = b.hatchType ? 1 : 0;
-                        return aHatched - bHatched;
+                        const hatchOrder = { flex: 1, peak: 2 };
+                        return (hatchOrder[a.hatchType] || 0) - (hatchOrder[b.hatchType] || 0);
                     }).filter(seg => (isCurrency ? seg.cost : seg.tokens) > 0);
 
                     let cumY = barY + barH;
@@ -2360,6 +2410,9 @@ export function mountExtensionUI(controller) {
         }
 
         // Display settings
+        const showChartCheck = q(root, 'disp-show-chart');
+        if (showChartCheck) showChartCheck.checked = ds.showChart !== false;
+
         const visiblePeriods = ds.visiblePeriods || DEFAULT_DISPLAY_SETTINGS.visiblePeriods;
         root.querySelectorAll('[data-tut-period-toggle]').forEach((cb) => {
             const key = cb.getAttribute('data-tut-period-toggle');
@@ -2397,10 +2450,15 @@ export function mountExtensionUI(controller) {
         const notifySel = q(root, 'peak-notify-select');
         if (notifySel) notifySel.value = settings.options?.peakNotifyMode || 'window';
 
+        const dsSettings = settings.providerSettings?.deepseek || {};
+        const bannerModeSel = q(root, 'opt-deepseek-banner-mode');
+        if (bannerModeSel && document.activeElement !== bannerModeSel) {
+            bannerModeSel.value = normalizeDeepSeekBannerMode(dsSettings.bannerMode);
+        }
+
         const dsPromoCheck = q(root, 'opt-deepseek-disable-peak');
         const dsPromoEnd = q(root, 'opt-deepseek-promo-end');
         const dsPromoRow = q(root, 'deepseek-promo-row');
-        const dsSettings = settings.providerSettings?.deepseek || {};
         if (dsPromoCheck) dsPromoCheck.checked = Boolean(dsSettings.disablePeakPricing);
         if (dsPromoRow) dsPromoRow.style.display = dsSettings.disablePeakPricing ? 'flex' : 'none';
         if (dsPromoEnd && document.activeElement !== dsPromoEnd) {
@@ -2506,7 +2564,15 @@ export function mountExtensionUI(controller) {
             });
         });
 
-        // Display settings: Cost table toggles + Date/Time formatting
+        // Display settings: Show Chart + Cost table toggles + Date/Time formatting
+        const showChartCheck = q(hostEl, 'disp-show-chart');
+        if (showChartCheck) {
+            showChartCheck.addEventListener('change', () => {
+                controller.updateDisplaySettings({ showChart: showChartCheck.checked });
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
         hostEl.querySelectorAll('[data-tut-period-toggle]').forEach((cb) => {
             cb.addEventListener('change', () => {
                 const key = cb.getAttribute('data-tut-period-toggle');
@@ -2650,6 +2716,15 @@ export function mountExtensionUI(controller) {
         if (notifySel) {
             notifySel.addEventListener('change', () => {
                 controller.setOption('peakNotifyMode', notifySel.value);
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        const bannerModeSel = q(hostEl, 'opt-deepseek-banner-mode');
+        if (bannerModeSel) {
+            bannerModeSel.addEventListener('change', () => {
+                const bannerMode = normalizeDeepSeekBannerMode(bannerModeSel.value);
+                controller.updateProviderSettings('deepseek', { bannerMode });
                 refreshAllInstances({ skipConfigRebuild: true });
             });
         }

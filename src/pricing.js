@@ -693,7 +693,7 @@ export function evaluateBucketFinancials(bucket, compositeKey, settings = {}) {
         cacheSavings = (totalCached * Math.max(0, baseIn - baseCache)) / 1_000_000;
     }
 
-    const apiPeakShare = source === 'deepseek' && peakTokens > 0 && totalTokens > 0 && apiCost > 0
+    const apiPeakShare = peakTokens > 0 && totalTokens > 0 && apiCost > 0
         ? apiCost * (peakTokens / totalTokens)
         : 0;
     const apiNormalShare = Math.max(0, apiCost - apiPeakShare);

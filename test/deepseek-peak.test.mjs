@@ -4,8 +4,11 @@ import {
     getChineseHolidayInfo,
     getDeepSeekPeakStatus,
     fetchHolidayYear,
+    hasDeepSeekData,
     isDeepSeekPromoOverrideActive,
+    isDeepSeekUpstream,
     shouldDisplayDeepSeekBanner,
+    shouldShowDeepSeekBannerForMode,
 } from '../src/deepseek-peak.js';
 
 test('weekday peak windows (01:00-04:00 and 06:00-10:00 UTC) return isPeak=true and multiplier=2', () => {
@@ -172,4 +175,124 @@ test('manual DeepSeek promo override disables peak pricing and expires after pro
     assert.equal(expired.promoActive, false);
     assert.equal(expired.isPeak, true);
     assert.equal(isDeepSeekPromoOverrideActive(peakTuesday, { disablePeakPricing: true, promoEndBy: '2026-11-29' }).expired, true);
+});
+
+test('isDeepSeekUpstream and hasDeepSeekData detect direct DeepSeek and OpenRouter upstream DeepSeek buckets', () => {
+    assert.equal(isDeepSeekUpstream('DeepSeek'), true);
+    assert.equal(isDeepSeekUpstream('  deepseek  '), true);
+    assert.equal(isDeepSeekUpstream('DeepInfra'), false);
+    assert.equal(isDeepSeekUpstream('Chutes'), false);
+    assert.equal(isDeepSeekUpstream(null), false);
+    assert.equal(isDeepSeekUpstream(''), false);
+
+    assert.equal(hasDeepSeekData({ byModel: { 'deepseek::deepseek-chat': {} } }), true);
+    assert.equal(
+        hasDeepSeekData({
+            byModel: {
+                'openrouter::deepseek/deepseek-v4-pro': {
+                    subProviders: { DeepSeek: { messageCount: 2 } },
+                },
+            },
+        }),
+        true,
+    );
+    assert.equal(
+        hasDeepSeekData({
+            'openrouter::deepseek/deepseek-v4-pro': {
+                subProviders: { deepseek: { input: 500 } },
+            },
+        }),
+        true,
+    );
+    assert.equal(
+        hasDeepSeekData({
+            byModel: {
+                'openrouter::deepseek/deepseek-v4-pro': {
+                    subProviders: { DeepInfra: { messageCount: 5 }, Chutes: { messageCount: 1 } },
+                },
+            },
+        }),
+        false,
+    );
+    assert.equal(hasDeepSeekData(['deepseek::deepseek-flash']), true);
+    assert.equal(hasDeepSeekData(['openrouter::deepseek/deepseek-v4-pro']), false);
+
+    // Backwards-compatible 2-arg shouldDisplayDeepSeekBanner recognizes OpenRouter -> DeepSeek subProviders
+    assert.equal(
+        shouldDisplayDeepSeekBanner(
+            { isDeepSeek: false },
+            {
+                byModel: {
+                    'openrouter::deepseek/deepseek-v4-pro': {
+                        subProviders: { DeepSeek: { messageCount: 1 } },
+                    },
+                },
+            },
+        ),
+        true,
+    );
+    assert.equal(
+        shouldDisplayDeepSeekBanner({ isDeepSeek: false }, ['deepseek::deepseek-flash']),
+        true,
+    );
+});
+
+test('DeepSeek bannerMode evaluates peak_and_holiday, peak_only, always, and off across Peak, Holiday, Promo, and Normal states', () => {
+    const peakStatus = getDeepSeekPeakStatus(new Date('2026-12-01T02:00:00Z')); // Weekday peak W1
+    const holidayStatus = getDeepSeekPeakStatus(new Date('2026-10-01T02:00:00Z')); // National Day holiday
+    const promoStatus = getDeepSeekPeakStatus(new Date('2026-12-01T02:00:00Z'), {}, { disablePeakPricing: true });
+    const normalWeekdayStatus = getDeepSeekPeakStatus(new Date('2026-12-01T05:00:00Z')); // Off-peak gap
+    const weekendStatus = getDeepSeekPeakStatus(new Date('2026-12-05T02:00:00Z')); // Saturday
+
+    const expectedByMode = {
+        peak_and_holiday: { peak: true, holiday: true, promo: true, normal: false, weekend: false },
+        peak_only: { peak: true, holiday: false, promo: false, normal: false, weekend: false },
+        always: { peak: true, holiday: true, promo: true, normal: true, weekend: true },
+        off: { peak: false, holiday: false, promo: false, normal: false, weekend: false },
+    };
+
+    const states = {
+        peak: peakStatus,
+        holiday: holidayStatus,
+        promo: promoStatus,
+        normal: normalWeekdayStatus,
+        weekend: weekendStatus,
+    };
+
+    const orDeepSeekStats = {
+        byModel: {
+            'openrouter::deepseek/deepseek-chat': { subProviders: { DeepSeek: { messageCount: 1 } } },
+        },
+    };
+    const nonDeepSeekStats = {
+        byModel: {
+            'openrouter::anthropic/claude-sonnet-4': { subProviders: { Anthropic: { messageCount: 1 } } },
+        },
+    };
+
+    for (const [mode, expectedMap] of Object.entries(expectedByMode)) {
+        for (const [stateName, status] of Object.entries(states)) {
+            const expected = expectedMap[stateName];
+            assert.equal(
+                shouldShowDeepSeekBannerForMode(mode, status),
+                expected,
+                `shouldShowDeepSeekBannerForMode(${mode}, ${stateName})`,
+            );
+            assert.equal(
+                shouldDisplayDeepSeekBanner({ isDeepSeek: true }, { byModel: {} }, { bannerMode: mode, peakStatus: status }),
+                expected,
+                `direct DeepSeek active (${mode}, ${stateName})`,
+            );
+            assert.equal(
+                shouldDisplayDeepSeekBanner({ isDeepSeek: false }, orDeepSeekStats, { bannerMode: mode, peakStatus: status }),
+                expected,
+                `OpenRouter -> DeepSeek data (${mode}, ${stateName})`,
+            );
+            assert.equal(
+                shouldDisplayDeepSeekBanner({ isDeepSeek: false }, nonDeepSeekStats, { bannerMode: mode, peakStatus: status }),
+                false,
+                `non-DeepSeek user never shows banner (${mode}, ${stateName})`,
+            );
+        }
+    }
 });

@@ -4,7 +4,7 @@
 
 export const EXTENSION_NAME = 'token-usage-tracker';
 export const EXTENSION_DISPLAY_NAME = 'Token Usage Tracker';
-export const EXTENSION_VERSION = '2.2.0';
+export const EXTENSION_VERSION = '2.3.0';
 
 export const DEFAULT_OPTIONS = {
     openRouterFlex: false,
@@ -34,6 +34,7 @@ export const PERIOD_DEFS = [
 ];
 
 export const DEFAULT_DISPLAY_SETTINGS = {
+    showChart: true,
     visiblePeriods: {
         session: true,
         today: true,
@@ -55,6 +56,7 @@ export const DEFAULT_DISPLAY_SETTINGS = {
 export const DEFAULT_PROVIDER_SETTINGS = {
     selectedQuotaProvider: 'chutes',
     deepseek: {
+        bannerMode: 'peak_and_holiday', // 'peak_and_holiday' | 'peak_only' | 'always' | 'off'
         disablePeakPricing: false,
         promoEndBy: '',
     },

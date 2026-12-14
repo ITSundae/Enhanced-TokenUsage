@@ -415,18 +415,117 @@ export function getDeepSeekPeakStatus(now = new Date(), extraHolidayDates = {}, 
     };
 }
 
+export const DEEPSEEK_BANNER_MODES = ['peak_and_holiday', 'peak_only', 'always', 'off'];
+
 /**
- * Determine whether the DeepSeek Normal Pricing / Peak Surcharge banner should be visible:
- * shown whenever DeepSeek is the active Chat Completion Source OR direct DeepSeek API
- * usage data (`deepseek::*`) exists in the tracked stats.
- *
- * @param {{ isDeepSeek?: boolean }|null|undefined} sourceInfo
- * @param {{ byModel?: Record<string, any> }|null|undefined} stats
+ * Determine whether an OpenRouter upstream provider string refers to DeepSeek's official endpoint.
+ * @param {string|null|undefined} upstreamProvider
  * @returns {boolean}
  */
-export function shouldDisplayDeepSeekBanner(sourceInfo, stats) {
-    if (sourceInfo?.isDeepSeek) return true;
-    const byModel = stats?.byModel;
+export function isDeepSeekUpstream(upstreamProvider) {
+    return /^deepseek$/i.test(String(upstreamProvider || '').trim());
+}
+
+/**
+ * Normalize a DeepSeek banner visibility mode string, defaulting to 'peak_and_holiday'.
+ * @param {string|null|undefined} mode
+ * @returns {'peak_and_holiday'|'peak_only'|'always'|'off'}
+ */
+export function normalizeDeepSeekBannerMode(mode) {
+    const clean = typeof mode === 'string' ? mode.trim().toLowerCase() : '';
+    return DEEPSEEK_BANNER_MODES.includes(clean) ? clean : 'peak_and_holiday';
+}
+
+/**
+ * Check whether tracked usage contains direct DeepSeek data (`deepseek::*`) or
+ * OpenRouter buckets routed to DeepSeek's official upstream (`subProviders.DeepSeek`).
+ * Accepts a stats object (`{ byModel }`), a raw `byModel` map, or an array of composite keys.
+ *
+ * @param {object|string[]|null|undefined} statsOrByModel
+ * @returns {boolean}
+ */
+export function hasDeepSeekData(statsOrByModel) {
+    if (!statsOrByModel) return false;
+    if (Array.isArray(statsOrByModel)) {
+        return statsOrByModel.some(key => parseModelKey(key).source === 'deepseek');
+    }
+    if (typeof statsOrByModel !== 'object') return false;
+
+    const byModel = Object.prototype.hasOwnProperty.call(statsOrByModel, 'byModel')
+        ? statsOrByModel.byModel
+        : statsOrByModel;
     if (!byModel || typeof byModel !== 'object') return false;
-    return Object.keys(byModel).some(key => parseModelKey(key).source === 'deepseek');
+
+    for (const [key, bucket] of Object.entries(byModel)) {
+        const { source } = parseModelKey(key);
+        if (source === 'deepseek') return true;
+        if (source === 'openrouter' && bucket && typeof bucket === 'object') {
+            const subs = bucket.subProviders;
+            if (subs && typeof subs === 'object') {
+                for (const [subName, subVal] of Object.entries(subs)) {
+                    if (subVal && isDeepSeekUpstream(subName)) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
+/**
+ * Evaluate whether the DeepSeek banner should display for a given banner mode and peak status.
+ * @param {string|null|undefined} bannerMode
+ * @param {{ isPeak?: boolean, reason?: string, promoActive?: boolean }|null|undefined} peakStatus
+ * @returns {boolean}
+ */
+export function shouldShowDeepSeekBannerForMode(bannerMode, peakStatus) {
+    const mode = normalizeDeepSeekBannerMode(bannerMode);
+    if (mode === 'off') return false;
+    if (mode === 'always') return true;
+    if (!peakStatus || typeof peakStatus !== 'object') return false;
+    if (mode === 'peak_only') return Boolean(peakStatus.isPeak);
+    return Boolean(peakStatus.isPeak || peakStatus.reason === 'holiday' || peakStatus.promoActive);
+}
+
+/**
+ * Determine whether the DeepSeek Normal Pricing / Peak Surcharge banner should be visible:
+ * requires DeepSeek to be active OR DeepSeek API usage data (`deepseek::*` or `openrouter::*`
+ * with `subProviders.DeepSeek`) to exist, and when banner options/status are provided,
+ * evaluates the configured `bannerMode` (`peak_and_holiday` | `peak_only` | `always` | `off`).
+ *
+ * @param {{ isDeepSeek?: boolean }|null|undefined} sourceInfo
+ * @param {{ byModel?: Record<string, any> }|Record<string, any>|string[]|null|undefined} statsOrByModel
+ * @param {{ bannerMode?: string, peakStatus?: object, deepseekSettings?: object, holidayCache?: object, now?: Date }|string|null} [optionsOrMode]
+ * @param {object} [maybePeakStatus]
+ * @returns {boolean}
+ */
+export function shouldDisplayDeepSeekBanner(sourceInfo, statsOrByModel, optionsOrMode = undefined, maybePeakStatus = undefined) {
+    const hasPresence = Boolean(sourceInfo?.isDeepSeek || hasDeepSeekData(statsOrByModel));
+    if (!hasPresence) return false;
+
+    if (optionsOrMode === undefined || optionsOrMode === null) {
+        return true;
+    }
+
+    if (typeof optionsOrMode === 'string') {
+        const status = maybePeakStatus !== undefined ? maybePeakStatus : getDeepSeekPeakStatus(new Date());
+        return shouldShowDeepSeekBannerForMode(optionsOrMode, status);
+    }
+
+    if (typeof optionsOrMode === 'object') {
+        const mode = optionsOrMode.bannerMode !== undefined
+            ? optionsOrMode.bannerMode
+            : optionsOrMode.deepseekSettings?.bannerMode;
+        const status = Object.prototype.hasOwnProperty.call(optionsOrMode, 'peakStatus')
+            ? optionsOrMode.peakStatus
+            : getDeepSeekPeakStatus(
+                optionsOrMode.now instanceof Date ? optionsOrMode.now : new Date(),
+                optionsOrMode.holidayCache || {},
+                optionsOrMode.deepseekSettings || {},
+            );
+        return shouldShowDeepSeekBannerForMode(mode, status);
+    }
+
+    return true;
 }
