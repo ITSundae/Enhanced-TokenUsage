@@ -492,10 +492,12 @@ test('Batch 2 (F-05) add-provider bar, empty & populated quota table, Cost Table
 test('F-05b & F-11: Weekly [Timezone] before [Weekday] ordering, CSS column caps, and 3s aposematic delete confirmation hold', () => {
     const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
 
-    // Column 1 max-width ~112px with clean wrapping, table-layout: fixed, and aposematic delete confirm styling
+    // Column 1 capped (~120px with left padding), table-layout: fixed, uniform 30px control height, and aposematic delete confirm
     assert.match(css, /\.tut-quota-table\s*\{[^}]*table-layout:\s*fixed;/);
-    assert.match(css, /\.tut-quota-col-provider\s*\{[^}]*width:\s*112px;[^}]*max-width:\s*112px;/);
-    assert.match(css, /\.tut-quota-cell-provider\s*\{[^}]*max-width:\s*112px;[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*break-word;/);
+    assert.match(css, /\.tut-quota-col-provider\s*\{[^}]*width:\s*120px;[^}]*max-width:\s*120px;/);
+    assert.match(css, /\.tut-quota-cell-provider\s*\{[^}]*max-width:\s*120px;[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*break-word;/);
+    assert.match(css, /\.tut-quota-input-box\s*\{[^}]*height:\s*30px;/);
+    assert.match(css, /\.tut-quota-weekday-select\s*\{[^}]*height:\s*30px;/);
     assert.match(css, /\.tut-quota-confirm-btn\s*\{[^}]*var\(--tut-reset-all-color/);
 
     // Freshly added blank row has Not Set and hasPopulatedQuotaFields === false
@@ -557,7 +559,7 @@ test('F-05b & F-11: Weekly [Timezone] before [Weekday] ordering, CSS column caps
         clearIntervalFn: () => {},
         onStateChange: (st) => {
             if (st.active) {
-                labelLog.push(st.ready ? 'Confirm' : `${st.remaining}s`);
+                labelLog.push(st.ready ? 'Remove' : `${st.remaining}s`);
             }
         },
         onConfirm: () => {
@@ -571,7 +573,7 @@ test('F-05b & F-11: Weekly [Timezone] before [Weekday] ordering, CSS column caps
     tickCb();
     assert.equal(deleteCountdown.confirm(), false);
     tickCb();
-    assert.deepEqual(labelLog, ['3s', '2s', '1s', 'Confirm']);
+    assert.deepEqual(labelLog, ['3s', '2s', '1s', 'Remove']);
     assert.equal(deleteCountdown.confirm(), true);
     assert.equal(deleted, 1);
 

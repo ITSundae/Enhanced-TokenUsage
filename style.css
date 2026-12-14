@@ -796,15 +796,21 @@
 }
 
 .tut-quota-col-provider {
-  width: 112px;
-  max-width: 112px;
+  width: 120px;
+  max-width: 120px;
 }
 
-.tut-quota-col-quota,
+.tut-quota-col-quota {
+  width: 32%;
+}
+
 .tut-quota-col-window,
-.tut-quota-col-period,
-.tut-quota-col-alert {
+.tut-quota-col-period {
   width: auto;
+}
+
+.tut-quota-col-alert {
+  width: 86px;
 }
 
 .tut-quota-table thead th {
@@ -812,12 +818,22 @@
   font-size: 12px;
   font-weight: 700;
   opacity: 0.82;
-  padding: 6px 5px;
+  padding: 6px 6px 6px 10px;
   border-bottom: 1px solid var(--SmartThemeBorderColor);
   background: rgba(0, 0, 0, 0.2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.tut-quota-table thead th:first-child,
+.tut-quota-table td:first-child {
+  padding-left: 12px;
+}
+
+.tut-quota-table thead th:last-child,
+.tut-quota-table td:last-child {
+  padding-right: 10px;
 }
 
 .tut-quota-entry + .tut-quota-entry tr:first-child td {
@@ -840,7 +856,7 @@
 }
 
 .tut-quota-cell-provider {
-  max-width: 112px;
+  max-width: 120px;
   white-space: normal;
   overflow-wrap: break-word;
 }
@@ -889,18 +905,18 @@
 .tut-quota-delete-confirm {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 3px;
   max-width: 100%;
 }
 
 .tut-quota-confirm-btn {
-  padding: 2px 5px;
+  padding: 2px 4px;
   border-radius: 4px;
   border: 1px solid var(--tut-reset-all-color, #ff4d2e);
   background: color-mix(in srgb, var(--tut-reset-all-color, #ff4d2e) 16%, transparent);
   color: var(--tut-reset-all-color, #ff4d2e);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
@@ -923,7 +939,7 @@
   border: 1px solid var(--SmartThemeBorderColor);
   background: rgba(0, 0, 0, 0.22);
   color: var(--SmartThemeBodyColor);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   line-height: 1.2;
   cursor: pointer;
@@ -944,15 +960,24 @@
 .tut-quota-input-box {
   width: 100%;
   min-width: 0;
-  padding: 3px 6px;
-  gap: 3px;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 7px;
+  gap: 4px;
+  overflow: hidden;
 }
 
 .tut-quota-input-box input[type="number"] {
   min-width: 0;
   width: 0;
+  height: 100%;
   flex: 1 1 auto;
   font-size: 12.5px;
+}
+
+.tut-quota-input-box .tut-price-suffix {
+  flex-shrink: 0;
+  font-size: 11.5px;
 }
 
 .tut-quota-window-box input[type="number"] {
@@ -975,8 +1000,11 @@
   width: 100%;
   min-width: 0;
   max-width: 100%;
+  height: 30px;
+  box-sizing: border-box;
   font-size: 12px;
-  padding: 3px 4px;
+  line-height: 1.2;
+  padding: 0 6px;
 }
 
 .tut-quota-win-weekly .tut-quota-tz-select {

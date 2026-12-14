@@ -2241,7 +2241,7 @@ export function mountExtensionUI(controller) {
                 confirmBar.style.display = st.active ? 'inline-flex' : 'none';
                 if (st.active) {
                     confirmBtn.disabled = !st.ready;
-                    confirmBtn.textContent = st.ready ? 'Confirm' : `${st.remaining}s`;
+                    confirmBtn.textContent = st.ready ? 'Remove' : `${st.remaining}s`;
                 } else {
                     detachListeners();
                     if (instance.quotaDeleteCountdowns.get(source)?.countdown === countdown) {
