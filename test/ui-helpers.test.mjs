@@ -455,18 +455,18 @@ test('Batch 2 (F-05) add-provider bar, empty & populated quota table, Cost Table
     assert.match(tableHtml, /<colgroup>[\s\S]*<col class="tut-quota-col-provider">[\s\S]*<col class="tut-quota-col-quota">[\s\S]*<col class="tut-quota-col-window">[\s\S]*<col class="tut-quota-col-period">[\s\S]*<col class="tut-quota-col-alert">[\s\S]*<\/colgroup>/);
     assert.match(tableHtml, /<th[^>]*class="tut-quota-col-provider"[^>]*><\/th>/);
     assert.match(tableHtml, /<th[^>]*>Quota<\/th>/);
-    assert.match(tableHtml, /<th[^>]*>Window<\/th>/);
-    assert.match(tableHtml, /<th[^>]*>Period<\/th>/);
-    assert.match(tableHtml, /<th[^>]*>Alert Window<\/th>/);
+    assert.match(tableHtml, /<th[^>]*>Interval<\/th>/);
+    assert.match(tableHtml, /<th[^>]*>Cycle<\/th>/);
+    assert.match(tableHtml, /<th[^>]*>Alert At<\/th>/);
 
     // Row 1 (Spend) holds {provider} name in Col 1 and Alert Window dropdown in Col 5
     assert.match(tableHtml, /<tbody class="tut-quota-entry" data-tut-quota-row="openrouter"[^>]*>[\s\S]*<tr class="tut-quota-row-spend">[\s\S]*<td class="tut-quota-cell-provider">[\s\S]*OpenRouter[\s\S]*<td class="tut-quota-cell-alert">[\s\S]*<option value="90" selected>90%<\/option>[\s\S]*<\/tr>/);
     // Row 2 (Requests) holds × button + hidden 3s aposematic delete confirmation in Col 1 and empty Col 5
     assert.match(tableHtml, /<tr class="tut-quota-row-requests">[\s\S]*<td class="tut-quota-cell-remove">[\s\S]*data-tut-quota-remove="openrouter"[^>]*>×<\/button>[\s\S]*data-tut-quota-confirm-bar="openrouter"[^>]*style="display:none;"[\s\S]*data-tut-quota-confirm="openrouter"[^>]*disabled[^>]*>3s<\/button>[\s\S]*data-tut-quota-cancel="openrouter"[^>]*>Cancel<\/button>[\s\S]*<td class="tut-quota-cell-alert-empty"><\/td>[\s\S]*<\/tr>/);
 
-    assert.match(tableHtml, /placeholder="Not Set"/);
+    assert.match(tableHtml, /placeholder="—"/);
     assert.match(tableHtml, /<span class="tut-price-prefix" aria-hidden="true">\$<\/span>[\s\S]*data-tut-quota-field="spendLimitUsd"[\s\S]*<span class="tut-price-suffix" aria-hidden="true">USD<\/span>/);
-    assert.match(tableHtml, /data-tut-quota-field="requestLimit"[\s\S]*<span class="tut-price-suffix" aria-hidden="true">requests<\/span>/);
+    assert.match(tableHtml, /data-tut-quota-field="requestLimit"[\s\S]*<span class="tut-price-suffix" aria-hidden="true">reqs<\/span>/);
     assert.match(tableHtml, />Rolling Hours</);
     assert.match(tableHtml, />Rolling Days</);
     assert.match(tableHtml, />Daily</);
@@ -496,18 +496,18 @@ test('F-05b & F-11: Weekly [Timezone] before [Weekday] ordering, CSS column caps
     assert.match(css, /\.tut-quota-table\s*\{[^}]*table-layout:\s*fixed;/);
     assert.match(css, /\.tut-quota-col-provider\s*\{[^}]*width:\s*120px;[^}]*max-width:\s*120px;/);
     assert.match(css, /\.tut-quota-cell-provider\s*\{[^}]*max-width:\s*120px;[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*break-word;/);
-    assert.match(css, /\.tut-quota-input-box\s*\{[^}]*height:\s*30px;/);
-    assert.match(css, /\.tut-quota-weekday-select\s*\{[^}]*height:\s*30px;/);
+    assert.match(css, /\.tut-quota-input-box\s*\{[^}]*height:\s*34px;/);
+    assert.match(css, /\.tut-quota-weekday-select\s*\{[^}]*height:\s*34px;/);
     assert.match(css, /\.tut-quota-confirm-btn\s*\{[^}]*var\(--tut-reset-all-color/);
 
-    // Freshly added blank row has Not Set and hasPopulatedQuotaFields === false
+    // Freshly added blank row has — placeholder and hasPopulatedQuotaFields === false
     const blankRowCfg = { ...createDefaultProviderQuotaConfig(), enabled: true };
     assert.equal(hasPopulatedQuotaFields(blankRowCfg), false);
     const blankHtml = buildQuotaTableHtml([{ source: 'makersuite', label: 'Google AI Studio', config: blankRowCfg }]);
     assert.match(blankHtml, /<span class="tut-quota-provider-name" title="Google AI Studio">Google AI Studio<\/span>/);
-    assert.match(blankHtml, /data-tut-quota-field="spendLimitUsd"[^>]*placeholder="Not Set" value=""/);
-    assert.match(blankHtml, /data-tut-quota-field="spendWindowValue"[^>]*placeholder="Not Set" value=""/);
-    assert.match(blankHtml, /data-tut-quota-field="requestLimit"[^>]*placeholder="Not Set" value=""/);
+    assert.match(blankHtml, /data-tut-quota-field="spendLimitUsd"[^>]*placeholder="—" value=""/);
+    assert.match(blankHtml, /data-tut-quota-field="spendWindowValue"[^>]*placeholder="—" value=""/);
+    assert.match(blankHtml, /data-tut-quota-field="requestLimit"[^>]*placeholder="—" value=""/);
 
     // Weekly mode renders [Timezone] strictly before [Weekday] inside Window cell
     const nanoSettings = {

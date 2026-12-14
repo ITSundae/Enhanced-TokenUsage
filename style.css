@@ -752,16 +752,20 @@
   width: auto;
   max-width: 100%;
   min-width: 140px;
+  height: 34px;
+  min-height: 34px;
+  box-sizing: border-box;
+  margin: 0;
 }
 
 .tut-quota-add-btn {
-  width: 28px;
-  min-width: 28px;
-  height: 28px;
+  width: 34px;
+  min-width: 34px;
+  height: 34px;
   padding: 0 !important;
   margin: 0 !important;
   justify-content: center;
-  font-size: 15px !important;
+  font-size: 16px !important;
   font-weight: 700;
   line-height: 1;
   flex-shrink: 0;
@@ -807,7 +811,7 @@
 }
 
 .tut-quota-col-alert {
-  width: 98px;
+  width: 84px;
 }
 
 .tut-quota-table thead th {
@@ -957,11 +961,11 @@
 .tut-quota-input-box {
   width: 100%;
   min-width: 0;
-  height: 30px;
-  min-height: 30px;
+  height: 34px;
+  min-height: 34px;
   margin: 0;
   box-sizing: border-box;
-  padding: 0 7px;
+  padding: 0 8px;
   gap: 4px;
   overflow: hidden;
 }
@@ -999,13 +1003,13 @@
   width: 100%;
   min-width: 0;
   max-width: 100%;
-  height: 30px;
-  min-height: 30px;
+  height: 34px;
+  min-height: 34px;
   margin: 0;
   box-sizing: border-box;
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.2;
-  padding: 0 6px;
+  padding: 0 7px;
 }
 
 .tut-quota-win-weekly .tut-quota-tz-select {

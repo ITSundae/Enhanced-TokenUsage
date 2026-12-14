@@ -913,7 +913,7 @@ function buildQuotaWindowCellHtml(kindKey, safeLabel, cfg = {}) {
     const winVal = Number(rawVal) > 0 ? String(rawVal) : '';
     return `
         <div class="tut-price-input-box tut-quota-input-box tut-quota-window-box" data-tut-quota-win-wrap="${kindKey}">
-            <input type="number" data-tut-quota-field="${valueField}" step="any" min="0" placeholder="Not Set" value="${escapeHtml(winVal)}" aria-label="${escapeHtml(safeLabel)} ${labelNoun} window">
+            <input type="number" data-tut-quota-field="${valueField}" step="any" min="0" placeholder="—" value="${escapeHtml(winVal)}" aria-label="${escapeHtml(safeLabel)} ${labelNoun} interval">
         </div>
     `;
 }
@@ -950,7 +950,7 @@ export function buildQuotaTableHtml(enabledEntries = []) {
                     <td class="tut-quota-cell-quota">
                         <div class="tut-price-input-box tut-quota-input-box">
                             <span class="tut-price-prefix" aria-hidden="true">$</span>
-                            <input type="number" data-tut-quota-field="spendLimitUsd" step="any" min="0" placeholder="Not Set" value="${escapeHtml(spendLimitVal)}" aria-label="${escapeHtml(safeLabel)} spend quota in USD">
+                            <input type="number" data-tut-quota-field="spendLimitUsd" step="any" min="0" placeholder="—" value="${escapeHtml(spendLimitVal)}" aria-label="${escapeHtml(safeLabel)} spend quota in USD">
                             <span class="tut-price-suffix" aria-hidden="true">USD</span>
                         </div>
                     </td>
@@ -980,8 +980,8 @@ export function buildQuotaTableHtml(enabledEntries = []) {
                     </td>
                     <td class="tut-quota-cell-quota">
                         <div class="tut-price-input-box tut-quota-input-box">
-                            <input type="number" data-tut-quota-field="requestLimit" step="1" min="0" placeholder="Not Set" value="${escapeHtml(reqLimitVal)}" aria-label="${escapeHtml(safeLabel)} request limit">
-                            <span class="tut-price-suffix" aria-hidden="true">requests</span>
+                            <input type="number" data-tut-quota-field="requestLimit" step="1" min="0" placeholder="—" value="${escapeHtml(reqLimitVal)}" aria-label="${escapeHtml(safeLabel)} request limit">
+                            <span class="tut-price-suffix" aria-hidden="true">reqs</span>
                         </div>
                     </td>
                     <td class="tut-quota-cell-window" data-tut-quota-win-cell="requests" data-tut-quota-win-kind="${reqWinKind}">
@@ -1011,9 +1011,9 @@ export function buildQuotaTableHtml(enabledEntries = []) {
                 <tr>
                     <th scope="col" class="tut-quota-col-provider" aria-label="Provider"></th>
                     <th scope="col" class="tut-quota-col-quota">Quota</th>
-                    <th scope="col" class="tut-quota-col-window">Window</th>
-                    <th scope="col" class="tut-quota-col-period">Period</th>
-                    <th scope="col" class="tut-quota-col-alert">Alert Window</th>
+                    <th scope="col" class="tut-quota-col-window">Interval</th>
+                    <th scope="col" class="tut-quota-col-period">Cycle</th>
+                    <th scope="col" class="tut-quota-col-alert">Alert At</th>
                 </tr>
             </thead>
             ${bodiesHtml}
