@@ -492,12 +492,12 @@ test('Batch 2 (F-05) add-provider bar, empty & populated quota table, Cost Table
 test('F-05b & F-11: Weekly [Timezone] before [Weekday] ordering, CSS column caps, and 3s aposematic delete confirmation hold', () => {
     const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
 
-    // Column 1 capped (~120px with left padding), table-layout: fixed, uniform 30px control height, and aposematic delete confirm
+    // Column 1 capped (~120px with left padding), table-layout: fixed, uniform 26px control height, and aposematic delete confirm
     assert.match(css, /\.tut-quota-table\s*\{[^}]*table-layout:\s*fixed;/);
     assert.match(css, /\.tut-quota-col-provider\s*\{[^}]*width:\s*120px;[^}]*max-width:\s*120px;/);
     assert.match(css, /\.tut-quota-cell-provider\s*\{[^}]*max-width:\s*120px;[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*break-word;/);
-    assert.match(css, /\.tut-quota-input-box\s*\{[^}]*height:\s*30px;/);
-    assert.match(css, /\.tut-quota-weekday-select\s*\{[^}]*height:\s*30px;/);
+    assert.match(css, /\.tut-quota-input-box\s*\{[^}]*height:\s*26px;/);
+    assert.match(css, /\.tut-quota-weekday-select\s*\{[^}]*height:\s*26px;/);
     assert.match(css, /\.tut-quota-confirm-btn\s*\{[^}]*var\(--tut-reset-all-color/);
 
     // Freshly added blank row has — placeholder and hasPopulatedQuotaFields === false
