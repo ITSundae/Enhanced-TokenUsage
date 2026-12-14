@@ -958,7 +958,7 @@
   min-width: 0;
 }
 
-.tut-quota-input-box {
+.tut-price-input-box.tut-quota-input-box {
   position: relative;
   width: 100%;
   min-width: 0;
@@ -966,46 +966,52 @@
   min-height: 30px;
   margin: 0;
   box-sizing: border-box;
-  padding: 0 8px;
-  gap: 4px;
+  padding: 0;
+  gap: 0;
   overflow: hidden;
 }
 
-.tut-quota-input-box input[type="number"] {
-  min-width: 0;
-  width: 0;
-  height: 100%;
-  flex: 1 1 auto;
-  font-size: 12.5px;
-  text-align: left;
-}
-
-.tut-quota-input-box input[type="number"]::placeholder {
-  color: transparent;
-  opacity: 0;
-  text-shadow: none;
-}
-
-.tut-quota-input-box:has(input[type="number"]:placeholder-shown)::after {
-  content: "—";
+.tut-price-input-box.tut-quota-input-box .tut-price-prefix {
   position: absolute;
-  left: 50%;
+  left: 8px;
   top: 50%;
-  transform: translate(-50%, -50%);
+  transform: translateY(-50%);
   pointer-events: none;
-  font-size: 12.5px;
-  color: var(--SmartThemeBodyColor);
-  opacity: 0.5;
+  z-index: 1;
 }
 
-.tut-quota-input-box .tut-price-suffix {
-  flex-shrink: 0;
+.tut-price-input-box.tut-quota-input-box .tut-price-suffix {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  z-index: 1;
   font-size: 11.5px;
 }
 
-.tut-quota-window-box input[type="number"] {
+.tut-price-input-box.tut-quota-input-box input[type="number"] {
   min-width: 0;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 0 38px 0 8px;
+  font-size: 12.5px;
   text-align: left;
+}
+
+.tut-price-input-box.tut-quota-input-box:has(.tut-price-prefix) input[type="number"] {
+  padding-left: 20px;
+}
+
+.tut-price-input-box.tut-quota-input-box.tut-quota-window-box input[type="number"] {
+  padding: 0 8px;
+}
+
+.tut-price-input-box.tut-quota-input-box input[type="number"]:placeholder-shown {
+  padding-left: 0;
+  padding-right: 0;
+  text-align: center;
 }
 
 .tut-quota-win-selects {
