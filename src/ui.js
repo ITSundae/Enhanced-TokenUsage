@@ -9,6 +9,8 @@
 
 import {
     DEFAULT_DISPLAY_SETTINGS,
+    EXTENSION_DISPLAY_NAME,
+    EXTENSION_VERSION,
     PERIOD_DEFS,
     SOURCE_METADATA,
     parseModelKey,
@@ -698,7 +700,7 @@ function showDayTooltip(dayPoint, controller, hiddenModels) {
                 <div class="tut-tt-summary-val tut-num">${formatExactNumber(visibleRequests)}</div>
             </div>
         </div>
-        ${visibleModels.length > 0 ? `<div class="tut-tt-models">${modelHtml}${extraCount > 0 ? `<div style="font-size:10.5px;opacity:0.6;">+${extraCount} more models</div>` : ''}</div>` : ''}
+        ${visibleModels.length > 0 ? `<div class="tut-tt-models">${modelHtml}${extraCount > 0 ? `<div style="font-size:11.5px;opacity:0.6;">+${extraCount} more models</div>` : ''}</div>` : ''}
     `;
     tip.style.display = 'block';
 }
@@ -743,8 +745,7 @@ function renderStatCardHtml(title, periodKey) {
                 </div>
                 <div class="tut-metric-cell">
                     <span class="tut-metric-label">Input (cached)</span>
-                    <span class="tut-metric-val tut-num" data-tut="${periodKey}-cached">0</span>
-                    <span class="tut-metric-sub tut-num" data-tut="${periodKey}-hitrate">0% hit</span>
+                    <span class="tut-metric-val tut-metric-val-inline tut-num"><span data-tut="${periodKey}-cached">0</span> <span class="tut-metric-hit" data-tut="${periodKey}-hitrate">(0%)</span></span>
                 </div>
                 <div class="tut-metric-cell">
                     <span class="tut-metric-label">Output</span>
@@ -760,7 +761,7 @@ function renderStatCardHtml(title, periodKey) {
     `;
 }
 
-function buildDashboardMarkup() {
+export function buildDashboardMarkup() {
     const periodCardsHtml = PERIOD_DEFS.map(def => renderStatCardHtml(def.label, def.key)).join('');
 
     const periodToggleHtml = PERIOD_DEFS.map(def => `
@@ -787,7 +788,7 @@ function buildDashboardMarkup() {
                             <button type="button" class="tut-seg-btn" data-tut-metric="tokens">Tokens</button>
                             <button type="button" class="tut-seg-btn" data-tut-metric="cost">Cost ($)</button>
                         </div>
-                        <span class="tut-chart-summary tut-num" data-tut="chart-summary"></span>
+                        <div class="tut-chart-hatch-legend" data-tut="chart-hatch-legend" style="display:none;"></div>
                     </div>
                     <div class="tut-segmented" role="group" aria-label="Chart Date Range">
                         <button type="button" class="tut-seg-btn" data-tut-range="1">24H</button>
@@ -906,120 +907,6 @@ function buildDashboardMarkup() {
                             </div>
                         </div>
 
-                        <!-- Provider Settings -->
-                        <div class="tut-config-section">
-                            <div class="tut-section-title">Provider Settings</div>
-
-                            <!-- Generic Provider Spend & Request Quotas (Top of Provider Settings) -->
-                            <div class="tut-provider-subcard">
-                                <div class="tut-provider-subhead">Spend &amp; Request Quotas</div>
-                                <div class="tut-control-desc">
-                                    Configure optional spend or request limits for any API provider, with progressive alerts as usage approaches your cap.
-                                </div>
-
-                                <div class="tut-quota-top-grid">
-                                    <div class="tut-mini-select">
-                                        <label>Provider</label>
-                                        <select data-tut="quota-provider-select"></select>
-                                    </div>
-                                    <div class="tut-mini-select">
-                                        <label>Alert Starting Point</label>
-                                        <select data-tut="quota-alert-start" title="Alerts progressively at each milestone (50% -> 75% -> 90% -> 95% -> 100%) from this starting threshold">
-                                            ${milestoneOptionsHtml}
-                                        </select>
-                                    </div>
-                                </div>
-
-                                <label class="tut-option-check">
-                                    <input type="checkbox" data-tut="quota-enabled">
-                                    <span class="tut-check-content">
-                                        <span class="tut-check-title" data-tut="quota-enable-label">Enable quota &amp; request alerts</span>
-                                    </span>
-                                </label>
-
-                                <div class="tut-quota-fields" data-tut="quota-fields" style="display:none;">
-                                    <div class="tut-quota-limit-block">
-                                        <div class="tut-quota-limit-title">Spend Quota ($USD)</div>
-                                        <div class="tut-quota-row">
-                                            <div class="tut-price-input-box">
-                                                <span class="tut-price-prefix" aria-hidden="true">$</span>
-                                                <input type="number" data-tut="quota-spend-limit" step="any" min="0" placeholder="Not set">
-                                            </div>
-                                            <select data-tut="quota-spend-mode" class="tut-quota-mode-select">
-                                                <option value="rolling-hours">Rolling Hours</option>
-                                                <option value="rolling-days">Rolling Days</option>
-                                                <option value="daily-utc">Daily (00:00 UTC)</option>
-                                                <option value="daily-local">Daily (Local)</option>
-                                            </select>
-                                            <div class="tut-price-input-box tut-quota-dur-box" data-tut="quota-spend-dur-wrap">
-                                                <input type="number" data-tut="quota-spend-val" step="any" min="0.5" placeholder="Window">
-                                                <span class="tut-price-suffix" data-tut="quota-spend-unit">hours</span>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <div class="tut-quota-limit-block">
-                                        <div class="tut-quota-limit-title">Request Limit</div>
-                                        <div class="tut-quota-row">
-                                            <div class="tut-price-input-box">
-                                                <input type="number" data-tut="quota-req-limit" step="1" min="0" placeholder="Not set">
-                                                <span class="tut-price-suffix" aria-hidden="true">requests</span>
-                                            </div>
-                                            <select data-tut="quota-req-mode" class="tut-quota-mode-select">
-                                                <option value="daily-utc">Daily (00:00 UTC)</option>
-                                                <option value="daily-local">Daily (Local)</option>
-                                                <option value="rolling-hours">Rolling Hours</option>
-                                                <option value="rolling-days">Rolling Days</option>
-                                            </select>
-                                            <div class="tut-price-input-box tut-quota-dur-box" data-tut="quota-req-dur-wrap">
-                                                <input type="number" data-tut="quota-req-val" step="any" min="0.5" placeholder="Window">
-                                                <span class="tut-price-suffix" data-tut="quota-req-unit">hours</span>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <div class="tut-quota-status tut-num" data-tut="quota-live-status"></div>
-                                </div>
-                            </div>
-
-                            <div class="tut-provider-subcard">
-                                <div class="tut-provider-subhead">DeepSeek</div>
-                                <div class="tut-select-group">
-                                    <label class="tut-peak-alert-label">Peak Alert</label>
-                                    <select data-tut="peak-notify-select" title="Alert when sending DeepSeek API requests during 2x Peak Surcharge hours">
-                                        <option value="window">Once per peak window</option>
-                                        <option value="every">Every message during peak</option>
-                                        <option value="off">Off (banner only)</option>
-                                    </select>
-                                </div>
-                                <label class="tut-option-check">
-                                    <input type="checkbox" data-tut="opt-deepseek-disable-peak">
-                                    <span class="tut-check-content">
-                                        <span class="tut-check-title">Disable Peak Pricing (Promo Override)</span>
-                                        <span class="tut-control-desc">Manually suspend the 2&times; peak surcharge during promotional periods.</span>
-                                    </span>
-                                </label>
-                                <div class="tut-promo-date-row" data-tut="deepseek-promo-row" style="display:none;">
-                                    <label class="tut-promo-date-label">End by (optional)</label>
-                                    <div class="tut-promo-date-inputs">
-                                        <input type="date" data-tut="opt-deepseek-promo-end" title="Optional local date after which peak pricing resumes">
-                                        <button type="button" class="menu_button tut-btn tut-btn-xs" data-tut="opt-deepseek-promo-clear" title="Clear end date">Clear</button>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div class="tut-provider-subcard">
-                                <div class="tut-provider-subhead">OpenRouter</div>
-                                <label class="tut-option-check">
-                                    <input type="checkbox" data-tut="opt-openrouter-flex">
-                                    <span class="tut-check-content">
-                                        <span class="tut-check-title">Prefer OpenRouter Flex pricing (<code>:floor</code>)</span>
-                                        <span class="tut-control-desc">Automatically routes OpenRouter requests via <code>:floor</code> (admits lower-cost Flex endpoints with standard fallback) and reveals editable Flex Pricing rows under Model Colors &amp; Pricing.</span>
-                                    </span>
-                                </label>
-                            </div>
-                        </div>
-
                         <!-- Model Colors & Pricing -->
                         <div class="tut-config-section">
                             <div class="tut-pricing-header-row">
@@ -1035,7 +922,146 @@ function buildDashboardMarkup() {
                             <div class="tut-control-desc">
                                 Attempts to fetch current model pricing from public catalogs (OpenRouter, Chutes, models.dev, and LiteLLM) for your tracked providers. Manually locked prices below are preserved.
                             </div>
+                            <div class="tut-select-group">
+                                <label class="tut-peak-alert-label">Auto-Refresh Pricing</label>
+                                <select data-tut="pricing-auto-refresh" title="Automatically refresh model pricing catalogs in the background">
+                                    <option value="daily">Daily (24h)</option>
+                                    <option value="weekly">Weekly (7d)</option>
+                                    <option value="manual">Manual Only</option>
+                                </select>
+                            </div>
                             <div class="tut-config-list" data-tut="config-list"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Collapsible Provider Settings -->
+            <div class="inline-drawer">
+                <div class="inline-drawer-toggle inline-drawer-header">
+                    <b>Provider Settings</b>
+                    <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+                </div>
+                <div class="inline-drawer-content">
+                    <div class="tut-config-controls">
+                        <!-- Generic Provider Spend & Request Quotas -->
+                        <div class="tut-config-section">
+                            <div class="tut-section-title">Spend &amp; Request Quotas</div>
+                            <div class="tut-control-desc">
+                                Configure optional spend or request limits for any API provider, with progressive alerts as usage approaches your cap.
+                            </div>
+
+                            <div class="tut-quota-top-grid">
+                                <div class="tut-mini-select">
+                                    <label>Provider</label>
+                                    <select data-tut="quota-provider-select"></select>
+                                </div>
+                                <div class="tut-mini-select">
+                                    <label>Alert Starting Point</label>
+                                    <select data-tut="quota-alert-start" title="Alerts progressively at each milestone (50% -> 75% -> 90% -> 95% -> 100%) from this starting threshold">
+                                        ${milestoneOptionsHtml}
+                                    </select>
+                                </div>
+                            </div>
+
+                            <label class="tut-option-check">
+                                <input type="checkbox" data-tut="quota-enabled">
+                                <span class="tut-check-content">
+                                    <span class="tut-check-title" data-tut="quota-enable-label">Enable quota &amp; request alerts</span>
+                                </span>
+                            </label>
+
+                            <div class="tut-quota-fields" data-tut="quota-fields" style="display:none;">
+                                <div class="tut-quota-limit-block">
+                                    <div class="tut-quota-limit-title">Spend Quota ($USD)</div>
+                                    <div class="tut-quota-row">
+                                        <div class="tut-price-input-box">
+                                            <span class="tut-price-prefix" aria-hidden="true">$</span>
+                                            <input type="number" data-tut="quota-spend-limit" step="any" min="0" placeholder="Not set">
+                                        </div>
+                                        <select data-tut="quota-spend-mode" class="tut-quota-mode-select">
+                                            <option value="rolling-hours">Rolling Hours</option>
+                                            <option value="rolling-days">Rolling Days</option>
+                                            <option value="daily-utc">Daily (00:00 UTC)</option>
+                                            <option value="daily-local">Daily (Local)</option>
+                                        </select>
+                                        <div class="tut-price-input-box tut-quota-dur-box" data-tut="quota-spend-dur-wrap">
+                                            <input type="number" data-tut="quota-spend-val" step="any" min="0.5" placeholder="Window">
+                                            <span class="tut-price-suffix" data-tut="quota-spend-unit">hours</span>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div class="tut-quota-limit-block">
+                                    <div class="tut-quota-limit-title">Request Limit</div>
+                                    <div class="tut-quota-row">
+                                        <div class="tut-price-input-box">
+                                            <input type="number" data-tut="quota-req-limit" step="1" min="0" placeholder="Not set">
+                                            <span class="tut-price-suffix" aria-hidden="true">requests</span>
+                                        </div>
+                                        <select data-tut="quota-req-mode" class="tut-quota-mode-select">
+                                            <option value="daily-utc">Daily (00:00 UTC)</option>
+                                            <option value="daily-local">Daily (Local)</option>
+                                            <option value="rolling-hours">Rolling Hours</option>
+                                            <option value="rolling-days">Rolling Days</option>
+                                        </select>
+                                        <div class="tut-price-input-box tut-quota-dur-box" data-tut="quota-req-dur-wrap">
+                                            <input type="number" data-tut="quota-req-val" step="any" min="0.5" placeholder="Window">
+                                            <span class="tut-price-suffix" data-tut="quota-req-unit">hours</span>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div class="tut-quota-status tut-num" data-tut="quota-live-status"></div>
+                            </div>
+                        </div>
+
+                        <!-- DeepSeek -->
+                        <div class="tut-config-section">
+                            <div class="tut-section-title">DeepSeek</div>
+                            <div class="tut-select-group">
+                                <label class="tut-peak-alert-label">Peak Alert</label>
+                                <select data-tut="peak-notify-select" title="Alert when sending DeepSeek API requests during 2x Peak Surcharge hours">
+                                    <option value="window">Once per peak window</option>
+                                    <option value="every">Every message during peak</option>
+                                    <option value="off">Off (banner only)</option>
+                                </select>
+                            </div>
+                            <label class="tut-option-check">
+                                <input type="checkbox" data-tut="opt-deepseek-disable-peak">
+                                <span class="tut-check-content">
+                                    <span class="tut-check-title">Disable Peak Pricing (Promo Override)</span>
+                                    <span class="tut-control-desc">Manually suspend the 2&times; peak surcharge during promotional periods.</span>
+                                </span>
+                            </label>
+                            <div class="tut-promo-date-row" data-tut="deepseek-promo-row" style="display:none;">
+                                <label class="tut-promo-date-label">End by (optional)</label>
+                                <div class="tut-promo-date-inputs">
+                                    <input type="date" data-tut="opt-deepseek-promo-end" title="Optional local date after which peak pricing resumes">
+                                    <button type="button" class="menu_button tut-btn tut-btn-xs" data-tut="opt-deepseek-promo-clear" title="Clear end date">Clear</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- OpenRouter -->
+                        <div class="tut-config-section">
+                            <div class="tut-section-title">OpenRouter</div>
+                            <label class="tut-option-check">
+                                <input type="checkbox" data-tut="opt-openrouter-flex">
+                                <span class="tut-check-content">
+                                    <span class="tut-check-title">Prioritize Cheapest Endpoint</span>
+                                    <span class="tut-control-desc">Sends requests via <code>:floor</code>, routing to the lowest-cost provider. May use Flex pricing, when available.</span>
+                                </span>
+                            </label>
+                            <div class="tut-child-option" data-tut="openrouter-force-provider-wrap" style="display:none;">
+                                <label class="tut-option-check">
+                                    <input type="checkbox" data-tut="opt-openrouter-force-provider">
+                                    <span class="tut-check-content">
+                                        <span class="tut-check-title">Force Provider Order</span>
+                                        <span class="tut-control-desc">Required when specific model providers are set. Disable to turn off routing to Flex endpoints.</span>
+                                    </span>
+                                </label>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -1078,14 +1104,22 @@ function buildDashboardMarkup() {
                 </div>
             </div>
 
-            <!-- Footer Meta -->
-            <div class="tut-footer">
-                <div class="tut-footer-meta">
-                    <span data-tut="tokenizer-label">Tokenizer: Unknown</span>
-                    <span class="tut-footer-credit">
-                        Token Usage Tracker &middot; Vibecoder9000<br>
-                        (Fork by ITSundae)
-                    </span>
+            <!-- Collapsible About -->
+            <div class="inline-drawer">
+                <div class="inline-drawer-toggle inline-drawer-header">
+                    <b>About</b>
+                    <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+                </div>
+                <div class="inline-drawer-content">
+                    <div class="tut-about-box">
+                        <div class="tut-section-title">${escapeHtml(EXTENSION_DISPLAY_NAME)} v${escapeHtml(EXTENSION_VERSION)}</div>
+                        <p class="tut-about-text">
+                            Forked from @Vibecoder9000's Token Usage Tracker (commit <code>aa40c45</code>). Their original idea laid the groundwork for this extension!
+                        </p>
+                        <p class="tut-about-text">
+                            Maintained by @ITSundae (Discord: @it_sundae). Please forward issues / feedback through the SillyTavern Discord's thread.
+                        </p>
+                    </div>
                 </div>
             </div>
         </div>
@@ -1223,7 +1257,7 @@ export function mountExtensionUI(controller) {
                 ? `<div class="tut-bd-peak-sub tut-num">Peak surcharge: ${r.peakReqs} requests &middot; ${formatCompactNumber(r.peakTokens)} tokens &middot; ${formatUsd(r.peakCost)}</div>`
                 : '';
             const flexSub = (r.flexReqs > 0 || r.flexTokens > 0)
-                ? `<div class="tut-bd-flex-sub tut-num">Flex (:floor): ${r.flexReqs} requests &middot; ${formatCompactNumber(r.flexTokens)} tokens &middot; ${formatUsd(r.flexCost)}</div>`
+                ? `<div class="tut-bd-flex-sub tut-num">Flex: ${r.flexReqs} requests &middot; ${formatCompactNumber(r.flexTokens)} tokens &middot; ${formatUsd(r.flexCost)}</div>`
                 : '';
 
             return `
@@ -1294,7 +1328,8 @@ export function mountExtensionUI(controller) {
                 cachedEl.title = `${formatExactNumber(reconciled.cached)} cached input tokens`;
             }
             if (hitEl) {
-                hitEl.textContent = `${hitStr} hit`;
+                hitEl.textContent = `(${hitStr})`;
+                hitEl.title = `${hitStr} prompt cache hit rate`;
             }
             if (outEl) {
                 outEl.textContent = formatCompactNumber(reconciled.output);
@@ -1390,7 +1425,7 @@ export function mountExtensionUI(controller) {
         const { root } = instance;
         const canvas = q(root, 'chart-canvas');
         const legendEl = q(root, 'chart-legend');
-        const summaryEl = q(root, 'chart-summary');
+        const hatchLegendEl = q(root, 'chart-hatch-legend');
         if (!canvas) return;
 
         const settings = controller.getSettings();
@@ -1407,15 +1442,20 @@ export function mountExtensionUI(controller) {
 
         const { points, legendModels, hasPeakSegments, hasFlexSegments, isHourly } = computeChartSeries(range);
 
-        let rangeTokens = 0;
-        let rangeCost = 0;
-        for (const p of points) {
-            rangeTokens += p.visibleTokens;
-            rangeCost += p.visibleCost;
-        }
-        if (summaryEl) {
-            const rangePrefix = isHourly ? '24H' : `${range}D`;
-            summaryEl.textContent = `${rangePrefix}: ${formatCompactNumber(rangeTokens)} · ${formatUsd(rangeCost)}`;
+        const peakKeyHtml = hasPeakSegments
+            ? '<span class="tut-legend-peak-note" title="Amber hatched segment represents DeepSeek Peak (2x) usage"><span class="tut-legend-hatch-swatch"></span>Peak (2&times;)</span>'
+            : '';
+        const flexKeyHtml = hasFlexSegments
+            ? '<span class="tut-legend-flex-note" title="Green hatched segment represents OpenRouter Flex pricing usage"><span class="tut-legend-flex-swatch"></span>Flex</span>'
+            : '';
+        if (hatchLegendEl) {
+            if (peakKeyHtml || flexKeyHtml) {
+                hatchLegendEl.style.display = 'inline-flex';
+                hatchLegendEl.innerHTML = peakKeyHtml + flexKeyHtml;
+            } else {
+                hatchLegendEl.style.display = 'none';
+                hatchLegendEl.innerHTML = '';
+            }
         }
 
         if (legendEl) {
@@ -1436,13 +1476,7 @@ export function mountExtensionUI(controller) {
                         </button>
                     `;
                 }).join('');
-                const peakKeyHtml = hasPeakSegments
-                    ? '<span class="tut-legend-peak-note" title="Amber hatched segment represents DeepSeek Peak (2x) usage"><span class="tut-legend-hatch-swatch"></span>Peak (2&times;)</span>'
-                    : '';
-                const flexKeyHtml = hasFlexSegments
-                    ? '<span class="tut-legend-flex-note" title="Green hatched segment represents OpenRouter Flex (:floor) usage"><span class="tut-legend-flex-swatch"></span>Flex (:floor)</span>'
-                    : '';
-                legendEl.innerHTML = pillsHtml + peakKeyHtml + flexKeyHtml;
+                legendEl.innerHTML = pillsHtml;
 
                 legendEl.querySelectorAll('[data-tut-legend-key]').forEach((btn) => {
                     btn.addEventListener('click', () => {
@@ -1487,7 +1521,7 @@ export function mountExtensionUI(controller) {
         instance.renderedWidth = liveW > 10 ? width : 0;
         canvas.innerHTML = '';
 
-        const margin = { top: 10, right: 10, bottom: 26, left: isCurrency ? 50 : 48 };
+        const margin = { top: 10, right: 10, bottom: 26, left: isCurrency ? 52 : 50 };
         const chartW = Math.max(40, width - margin.left - margin.right);
         const chartH = Math.max(40, height - margin.top - margin.bottom);
 
@@ -1566,7 +1600,7 @@ export function mountExtensionUI(controller) {
                 'text-anchor': 'end',
                 fill: 'var(--SmartThemeBodyColor)',
                 opacity: '0.75',
-                'font-size': '11',
+                'font-size': '12',
                 'font-family': 'ui-sans-serif, system-ui, sans-serif',
                 style: 'font-variant-numeric: tabular-nums;',
             });
@@ -1684,7 +1718,7 @@ export function mountExtensionUI(controller) {
                     'text-anchor': 'middle',
                     fill: 'var(--SmartThemeBodyColor)',
                     opacity: '0.68',
-                    'font-size': '10.5',
+                    'font-size': '11.5',
                     'font-family': 'ui-sans-serif, system-ui, sans-serif',
                 });
                 xText.textContent = pt.displayDate;
@@ -1929,7 +1963,7 @@ export function mountExtensionUI(controller) {
             ? `
                 <div class="tut-flex-subrow" data-tut-flex-subrow style="display:${settings.options?.openRouterFlex ? 'flex' : 'none'};">
                     <div class="tut-flex-subrow-head">
-                        <span>Flex Pricing (<code>:floor</code>)</span>
+                        <span>Flex Pricing</span>
                         <span class="tut-flex-rate-mode" data-tut-flex-mode-label></span>
                         <button type="button" class="tut-flex-reset-btn" data-tut-flex-reset title="Restore auto-synced Flex rates" style="display:none;">
                             Reset Auto
@@ -2124,7 +2158,7 @@ export function mountExtensionUI(controller) {
         const rawKeys = Object.keys(stats.byModel || {});
 
         if (rawKeys.length === 0) {
-            listEl.innerHTML = '<div style="font-size:12px;opacity:0.6;padding:10px;text-align:center;">No models tracked yet</div>';
+            listEl.innerHTML = '<div style="font-size:13px;opacity:0.6;padding:10px;text-align:center;">No models tracked yet</div>';
             return;
         }
 
@@ -2325,9 +2359,6 @@ export function mountExtensionUI(controller) {
             });
         }
 
-        const tokEl = q(root, 'tokenizer-label');
-        if (tokEl) tokEl.textContent = `Tokenizer: ${stats.tokenizer || 'Unknown'}`;
-
         // Display settings
         const visiblePeriods = ds.visiblePeriods || DEFAULT_DISPLAY_SETTINGS.visiblePeriods;
         root.querySelectorAll('[data-tut-period-toggle]').forEach((cb) => {
@@ -2378,7 +2409,17 @@ export function mountExtensionUI(controller) {
 
         // Provider settings: OpenRouter
         const flexCheck = q(root, 'opt-openrouter-flex');
-        if (flexCheck) flexCheck.checked = Boolean(settings.options?.openRouterFlex);
+        const forceWrap = q(root, 'openrouter-force-provider-wrap');
+        const forceCheck = q(root, 'opt-openrouter-force-provider');
+        const isFloorEnabled = Boolean(settings.options?.openRouterFlex);
+        if (flexCheck) flexCheck.checked = isFloorEnabled;
+        if (forceWrap) forceWrap.style.display = isFloorEnabled ? 'block' : 'none';
+        if (forceCheck) forceCheck.checked = settings.options?.openRouterForceProviderFlex !== false;
+
+        const autoRefreshSel = q(root, 'pricing-auto-refresh');
+        if (autoRefreshSel && document.activeElement !== autoRefreshSel) {
+            autoRefreshSel.value = settings.options?.pricingAutoRefresh || 'daily';
+        }
 
         const refreshLabel = q(root, 'refresh-label');
         if (refreshLabel) {
@@ -2642,6 +2683,26 @@ export function mountExtensionUI(controller) {
         if (flexCheck) {
             flexCheck.addEventListener('change', () => {
                 controller.setOption('openRouterFlex', flexCheck.checked);
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        const forceCheck = q(hostEl, 'opt-openrouter-force-provider');
+        if (forceCheck) {
+            forceCheck.addEventListener('change', () => {
+                controller.setOption('openRouterForceProviderFlex', forceCheck.checked);
+                refreshAllInstances({ skipConfigRebuild: true });
+            });
+        }
+
+        // Auto-Refresh Pricing cadence
+        const autoRefreshSel = q(hostEl, 'pricing-auto-refresh');
+        if (autoRefreshSel) {
+            autoRefreshSel.addEventListener('change', () => {
+                const mode = ['daily', 'weekly', 'manual'].includes(autoRefreshSel.value)
+                    ? autoRefreshSel.value
+                    : 'daily';
+                controller.setOption('pricingAutoRefresh', mode);
                 refreshAllInstances({ skipConfigRebuild: true });
             });
         }

@@ -98,6 +98,44 @@ test('applyOpenRouterFlexToPayload prepends /flex tier slugs for explicit provid
     assert.deepEqual(withOnly.body.provider.only, ['deepinfra/flex', 'DeepInfra']);
 });
 
+test('applyOpenRouterFlexToPayload separates :floor (openRouterFlex) from /flex provider expansion (forceProviderOrder)', () => {
+    const basePayload = {
+        chat_completion_source: 'openrouter',
+        model: 'z-ai/glm-4.7',
+        provider: ['DeepInfra'],
+        providers: ['Chutes'],
+        openrouter_providers: ['DeepInfra'],
+        allow_fallbacks: false,
+    };
+
+    // openRouterFlex=true, forceProviderOrder=false: adds :floor but leaves all provider arrays untouched
+    const floorOnly = applyOpenRouterFlexToPayload(structuredClone(basePayload), true, false);
+    assert.equal(floorOnly.modified, true);
+    assert.equal(floorOnly.flexRequested, true);
+    assert.equal(floorOnly.body.model, 'z-ai/glm-4.7:floor');
+    assert.deepEqual(floorOnly.body.provider, ['DeepInfra']);
+    assert.deepEqual(floorOnly.body.providers, ['Chutes']);
+    assert.deepEqual(floorOnly.body.openrouter_providers, ['DeepInfra']);
+    assert.equal(floorOnly.body.allow_fallbacks, false);
+
+    // Object provider.order and provider.only also remain untouched when forceProviderOrder=false
+    const objFloorOnly = applyOpenRouterFlexToPayload({
+        chat_completion_source: 'openrouter',
+        model: 'z-ai/glm-4.7:floor',
+        provider: { allow_fallbacks: false, order: ['DeepInfra'], only: ['DeepInfra'] },
+    }, true, false);
+    assert.equal(objFloorOnly.modified, false);
+    assert.deepEqual(objFloorOnly.body.provider.order, ['DeepInfra']);
+    assert.deepEqual(objFloorOnly.body.provider.only, ['DeepInfra']);
+
+    // openRouterFlex=false, forceProviderOrder=true: neither :floor nor /flex expansion is applied
+    const offWithForce = applyOpenRouterFlexToPayload(structuredClone(basePayload), false, true);
+    assert.equal(offWithForce.modified, false);
+    assert.equal(offWithForce.flexRequested, false);
+    assert.equal(offWithForce.body.model, 'z-ai/glm-4.7');
+    assert.deepEqual(offWithForce.body.provider, ['DeepInfra']);
+});
+
 test('resolveFlexFlag trusts explicit service_tier and falls back to flexRequested when SSE omits it', () => {
     // Explicit service_tier always wins
     assert.equal(resolveFlexFlag({ serviceTier: 'flex' }, { flexRequested: false }), true);

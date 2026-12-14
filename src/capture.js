@@ -65,13 +65,16 @@ function expandProviderListWithFlex(list) {
 }
 
 /**
- * Apply opt-in OpenRouter Flex routing to an outbound SillyTavern generation body.
+ * Apply opt-in OpenRouter routing to an outbound SillyTavern generation body.
+ * `:floor` is controlled by `openRouterFlex`, and `<slug>/flex` provider array
+ * expansion is controlled by `openRouterFlex && forceProviderOrder`.
  * Returns { body, flexRequested, modified }.
  * @param {object} parsedBody
  * @param {boolean} openRouterFlex
+ * @param {boolean} [forceProviderOrder=true]
  * @returns {{ body: object, flexRequested: boolean, modified: boolean }}
  */
-export function applyOpenRouterFlexToPayload(parsedBody, openRouterFlex) {
+export function applyOpenRouterFlexToPayload(parsedBody, openRouterFlex, forceProviderOrder = true) {
     if (!parsedBody || typeof parsedBody !== 'object' || !openRouterFlex) {
         return { body: parsedBody, flexRequested: false, modified: false };
     }
@@ -99,50 +102,52 @@ export function applyOpenRouterFlexToPayload(parsedBody, openRouterFlex) {
         // endpoint if Flex is unsupported or at capacity (preserving allow_fallbacks: false).
         // Note: SillyTavern's frontend sends `provider` as an Array (e.g. ['DeepInfra']),
         // which the ST backend wraps into `{ order: [...], allow_fallbacks }`.
-        if (Array.isArray(parsedBody.provider) && parsedBody.provider.length > 0) {
-            const expanded = expandProviderListWithFlex(parsedBody.provider);
-            if (expanded.modified) {
-                nextBody.provider = expanded.list;
-                modified = true;
-            }
-        } else if (parsedBody.provider && typeof parsedBody.provider === 'object') {
-            let providerModified = false;
-            const nextProvider = { ...parsedBody.provider };
-
-            if (Array.isArray(parsedBody.provider.order) && parsedBody.provider.order.length > 0) {
-                const expanded = expandProviderListWithFlex(parsedBody.provider.order);
+        if (forceProviderOrder) {
+            if (Array.isArray(parsedBody.provider) && parsedBody.provider.length > 0) {
+                const expanded = expandProviderListWithFlex(parsedBody.provider);
                 if (expanded.modified) {
-                    nextProvider.order = expanded.list;
-                    providerModified = true;
+                    nextBody.provider = expanded.list;
+                    modified = true;
+                }
+            } else if (parsedBody.provider && typeof parsedBody.provider === 'object') {
+                let providerModified = false;
+                const nextProvider = { ...parsedBody.provider };
+
+                if (Array.isArray(parsedBody.provider.order) && parsedBody.provider.order.length > 0) {
+                    const expanded = expandProviderListWithFlex(parsedBody.provider.order);
+                    if (expanded.modified) {
+                        nextProvider.order = expanded.list;
+                        providerModified = true;
+                    }
+                }
+                if (Array.isArray(parsedBody.provider.only) && parsedBody.provider.only.length > 0) {
+                    const expanded = expandProviderListWithFlex(parsedBody.provider.only);
+                    if (expanded.modified) {
+                        nextProvider.only = expanded.list;
+                        providerModified = true;
+                    }
+                }
+
+                if (providerModified) {
+                    nextBody.provider = nextProvider;
+                    modified = true;
                 }
             }
-            if (Array.isArray(parsedBody.provider.only) && parsedBody.provider.only.length > 0) {
-                const expanded = expandProviderListWithFlex(parsedBody.provider.only);
+
+            if (Array.isArray(parsedBody.providers) && parsedBody.providers.length > 0) {
+                const expanded = expandProviderListWithFlex(parsedBody.providers);
                 if (expanded.modified) {
-                    nextProvider.only = expanded.list;
-                    providerModified = true;
+                    nextBody.providers = expanded.list;
+                    modified = true;
                 }
             }
 
-            if (providerModified) {
-                nextBody.provider = nextProvider;
-                modified = true;
-            }
-        }
-
-        if (Array.isArray(parsedBody.providers) && parsedBody.providers.length > 0) {
-            const expanded = expandProviderListWithFlex(parsedBody.providers);
-            if (expanded.modified) {
-                nextBody.providers = expanded.list;
-                modified = true;
-            }
-        }
-
-        if (Array.isArray(parsedBody.openrouter_providers) && parsedBody.openrouter_providers.length > 0) {
-            const expanded = expandProviderListWithFlex(parsedBody.openrouter_providers);
-            if (expanded.modified) {
-                nextBody.openrouter_providers = expanded.list;
-                modified = true;
+            if (Array.isArray(parsedBody.openrouter_providers) && parsedBody.openrouter_providers.length > 0) {
+                const expanded = expandProviderListWithFlex(parsedBody.openrouter_providers);
+                if (expanded.modified) {
+                    nextBody.openrouter_providers = expanded.list;
+                    modified = true;
+                }
             }
         }
 
@@ -553,7 +558,7 @@ export async function consumeClonedResponse(clonedResponse, requestMeta) {
 /**
  * Install idempotent window.fetch tap using response.clone().
  * @param {object} handlers
- * @param {() => { openRouterFlex?: boolean }} [handlers.getOptions]
+ * @param {() => { openRouterFlex?: boolean, openRouterForceProviderFlex?: boolean }} [handlers.getOptions]
  * @param {() => string} [handlers.getFallbackSource]
  * @param {(info: { source: string, model: string, timestamp: Date }) => void} [handlers.onOutboundGeneration]
  * @param {(batch: object) => void} [handlers.onCaptureReady]
@@ -582,7 +587,11 @@ export function installFetchTap({
             try {
                 const parsedBody = JSON.parse(init.body);
                 const options = getOptions() || {};
-                const flexResult = applyOpenRouterFlexToPayload(parsedBody, Boolean(options.openRouterFlex));
+                const flexResult = applyOpenRouterFlexToPayload(
+                    parsedBody,
+                    Boolean(options.openRouterFlex),
+                    options.openRouterForceProviderFlex !== false,
+                );
 
                 if (flexResult.modified) {
                     nextInit = { ...init, body: JSON.stringify(flexResult.body) };

@@ -48,6 +48,7 @@ import {
     refreshAllPricing,
     resolveCompositePrice,
     sanitizePriceEntry,
+    shouldAutoRefreshPricing,
 } from './src/pricing.js';
 import {
     awaitLatestCapture,
@@ -113,6 +114,9 @@ function loadSettings() {
     if (!settings.options || typeof settings.options !== 'object') settings.options = { ...DEFAULT_OPTIONS };
     for (const [k, v] of Object.entries(DEFAULT_OPTIONS)) {
         if (settings.options[k] === undefined) settings.options[k] = v;
+    }
+    if (!['daily', 'weekly', 'manual'].includes(settings.options.pricingAutoRefresh)) {
+        settings.options.pricingAutoRefresh = DEFAULT_OPTIONS.pricingAutoRefresh;
     }
     if (!settings.floatingPanel || typeof settings.floatingPanel !== 'object') {
         settings.floatingPanel = { ...DEFAULT_FLOATING_PANEL };
@@ -634,6 +638,17 @@ function recordUsage(inputTokens, outputTokens, _chatId = null, modelId = null, 
 
     persistUsage();
     eventSource.emit('tokenUsageUpdated', getUsageStats());
+
+    const autoRefreshMode = settings.options?.pricingAutoRefresh || DEFAULT_OPTIONS.pricingAutoRefresh;
+    if (
+        compositeKey &&
+        autoRefreshMode !== 'manual' &&
+        !resolveCompositePrice(compositeKey, settings).resolved &&
+        (Date.now() - lastAutoRefreshAttemptMs) >= AUTO_REFRESH_COOLDOWN_MS
+    ) {
+        lastAutoRefreshAttemptMs = Date.now();
+        void handleRefreshPricing({ silent: true });
+    }
 }
 
 function mergeDayIntoPeriod(target, dayData) {
@@ -803,33 +818,59 @@ function exportUsageCsv() {
     globalThis.toastr?.success?.('Usage CSV downloaded');
 }
 
-async function handleRefreshPricing() {
-    const settings = getSettings();
-    const activeInfo = getActiveSourceInfo();
-    const trackedCompositeKeys = Object.keys(usageRuntime.byModel || {});
+const AUTO_REFRESH_COOLDOWN_MS = 60 * 60 * 1000;
+let inFlightPricingRefresh = null;
+let lastAutoRefreshAttemptMs = 0;
 
-    try {
-        const summary = await refreshAllPricing({
-            settings,
-            activeSource: activeInfo.source,
-            activeModelId: activeInfo.modelId,
-            trackedCompositeKeys,
-        });
-        saveSettings();
-        eventSource.emit('tokenUsageUpdated', getUsageStats());
+async function handleRefreshPricing(opts = {}) {
+    const silent = Boolean(opts && opts.silent);
+
+    if (!inFlightPricingRefresh) {
+        lastAutoRefreshAttemptMs = Date.now();
+        const settings = getSettings();
+        const activeInfo = getActiveSourceInfo();
+        const trackedCompositeKeys = Object.keys(usageRuntime?.byModel || {});
+
+        inFlightPricingRefresh = (async () => {
+            try {
+                const summary = await refreshAllPricing({
+                    settings,
+                    activeSource: activeInfo.source,
+                    activeModelId: activeInfo.modelId,
+                    trackedCompositeKeys,
+                });
+                saveSettings();
+                eventSource.emit('tokenUsageUpdated', getUsageStats());
+                return { summary, error: null };
+            } catch (error) {
+                return { summary: null, error };
+            } finally {
+                inFlightPricingRefresh = null;
+            }
+        })();
+    }
+
+    const { summary, error } = await inFlightPricingRefresh;
+    if (error) {
+        if (silent) {
+            console.warn('[Token Usage Tracker] Background pricing refresh failed:', error);
+        } else {
+            console.error('[Token Usage Tracker] Pricing refresh failed:', error);
+            globalThis.toastr?.error?.(
+                error instanceof Error ? error.message : 'Failed to refresh pricing catalogs.',
+                'Pricing Sync Failed',
+            );
+        }
+        return null;
+    }
+
+    if (!silent) {
         globalThis.toastr?.success?.(
             formatRefreshSummaryToast(summary),
             'Pricing Synced',
         );
-        return summary;
-    } catch (error) {
-        console.error('[Token Usage Tracker] Pricing refresh failed:', error);
-        globalThis.toastr?.error?.(
-            error instanceof Error ? error.message : 'Failed to refresh pricing catalogs.',
-            'Pricing Sync Failed',
-        );
-        return null;
     }
+    return summary;
 }
 
 // --- Generation Lifecycle Handlers ---
@@ -1454,6 +1495,11 @@ jQuery(async () => {
     eventSource.on('tokenUsageUpdated', () => {
         uiController?.refreshAll?.();
     });
+
+    const initSettings = getSettings();
+    if (shouldAutoRefreshPricing(initSettings.lastPriceRefreshAt, initSettings.options?.pricingAutoRefresh)) {
+        void handleRefreshPricing({ silent: true });
+    }
 
     setTimeout(() => {
         eventSource.emit('tokenUsageUpdated', getUsageStats());

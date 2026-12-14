@@ -1,7 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_DISPLAY_SETTINGS, PERIOD_DEFS } from '../src/constants.js';
+import { readFileSync } from 'node:fs';
 import {
+    DEFAULT_DISPLAY_SETTINGS,
+    DEFAULT_OPTIONS,
+    EXTENSION_DISPLAY_NAME,
+    EXTENSION_VERSION,
+    PERIOD_DEFS,
+} from '../src/constants.js';
+import {
+    buildDashboardMarkup,
     computeChartSeriesForData,
     createResetAllCountdown,
     formatCacheHitPct,
@@ -205,4 +213,53 @@ test('computeChartSeriesForData supports 24H hourly mode and green OpenRouter Fl
     assert.equal(flexSeg.hatchType, 'flex');
     assert.equal(stdSeg.tokens, 110_000);
     assert.equal(flexSeg.tokens, 110_000);
+});
+
+test('Wave 2 defaults, dashboard layout, About drawer, and copy invariants hold', () => {
+    const manifest = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
+    assert.equal(EXTENSION_DISPLAY_NAME, manifest.display_name);
+    assert.equal(EXTENSION_VERSION, manifest.version);
+    assert.equal(DEFAULT_OPTIONS.pricingAutoRefresh, 'daily');
+    assert.equal(DEFAULT_OPTIONS.openRouterForceProviderFlex, true);
+
+    const html = buildDashboardMarkup();
+
+    // Mirrored UI invariant: zero static DOM IDs inside buildDashboardMarkup
+    assert.doesNotMatch(html, /\sid\s*=/i);
+
+    // Top-level collapsible drawers order: Extension Configuration -> Provider Settings -> Data Management -> About
+    const idxConfig = html.indexOf('<b>Extension Configuration</b>');
+    const idxProvider = html.indexOf('<b>Provider Settings</b>');
+    const idxData = html.indexOf('<b>Data Management</b>');
+    const idxAbout = html.indexOf('<b>About</b>');
+    assert.ok(idxConfig > 0);
+    assert.ok(idxProvider > idxConfig);
+    assert.ok(idxData > idxProvider);
+    assert.ok(idxAbout > idxData);
+
+    // Auto-Refresh Pricing control
+    assert.match(html, /data-tut="pricing-auto-refresh"/);
+    assert.match(html, /value="daily">Daily \(24h\)</);
+    assert.match(html, /value="weekly">Weekly \(7d\)</);
+    assert.match(html, /value="manual">Manual Only</);
+
+    // OpenRouter split toggles & clean copy
+    assert.match(html, /data-tut="opt-openrouter-flex"[\s\S]*Prioritize Cheapest Endpoint/);
+    assert.match(html, /data-tut="openrouter-force-provider-wrap"[^>]*style="display:none;"/);
+    assert.match(html, /data-tut="opt-openrouter-force-provider"[\s\S]*Force Provider Order/);
+
+    // Chart header has hatch legend slot and no chart-summary
+    assert.match(html, /data-tut="chart-hatch-legend"/);
+    assert.doesNotMatch(html, /data-tut="chart-summary"/);
+
+    // Cost tables keep cached count and hit % inline inside .tut-metric-val-inline
+    assert.match(html, /tut-metric-val-inline[\s\S]*data-tut="session-cached"[\s\S]*data-tut="session-hitrate"/);
+
+    // About copy & removal of Tokenizer readout and Flex (:floor) pairings
+    assert.ok(html.includes(`${EXTENSION_DISPLAY_NAME} v${EXTENSION_VERSION}`));
+    assert.ok(html.includes("Forked from @Vibecoder9000's Token Usage Tracker (commit <code>aa40c45</code>). Their original idea laid the groundwork for this extension!"));
+    assert.ok(html.includes("Maintained by @ITSundae (Discord: @it_sundae). Please forward issues / feedback through the SillyTavern Discord's thread."));
+    assert.doesNotMatch(html, /Tokenizer:/i);
+    assert.doesNotMatch(html, /Flex\s*\(:floor\)/i);
+    assert.doesNotMatch(html, /Flex Pricing\s*\(:floor\)/i);
 });

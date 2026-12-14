@@ -18,6 +18,42 @@ const CHUTES_MODELS_URL = 'https://llm.chutes.ai/v1/models';
 const MODELS_DEV_URL = 'https://models.dev/api.json';
 const LITELLM_PRICES_URL = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
 
+export const PRICING_AUTO_REFRESH_TTL_MS = {
+    daily: 24 * 60 * 60 * 1000,
+    weekly: 7 * 24 * 60 * 60 * 1000,
+};
+
+/**
+ * Determine whether automatic background pricing refresh should run based on
+ * the last sync timestamp and configured refresh cadence ('daily' | 'weekly' | 'manual').
+ * @param {string|number|Date|null|undefined} lastRefreshIso
+ * @param {'daily'|'weekly'|'manual'|string|null|undefined} [mode='daily']
+ * @param {number|Date} [nowMs=Date.now()]
+ * @returns {boolean}
+ */
+export function shouldAutoRefreshPricing(lastRefreshIso, mode = 'daily', nowMs = Date.now()) {
+    const normalizedMode = String(mode || 'daily').trim().toLowerCase();
+    if (normalizedMode === 'manual') return false;
+
+    const ttlMs = PRICING_AUTO_REFRESH_TTL_MS[normalizedMode];
+    if (!ttlMs) return false;
+
+    if (lastRefreshIso === null || lastRefreshIso === undefined || lastRefreshIso === '') {
+        return true;
+    }
+
+    const lastMs = lastRefreshIso instanceof Date
+        ? lastRefreshIso.getTime()
+        : (typeof lastRefreshIso === 'number' ? lastRefreshIso : Date.parse(String(lastRefreshIso)));
+    if (!Number.isFinite(lastMs)) {
+        return true;
+    }
+
+    const currentMs = nowMs instanceof Date ? nowMs.getTime() : Number(nowMs);
+    const refNow = Number.isFinite(currentMs) ? currentMs : Date.now();
+    return (refNow - lastMs) >= ttlMs;
+}
+
 /**
  * Curated offline fallback pricing (USD per 1M tokens).
  * DeepSeek entries represent Off-Peak (1x) base rates; Peak hours automatically apply 2x

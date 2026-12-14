@@ -1,7 +1,7 @@
 /* Token Usage Tracker (Enhanced Fork) Styles */
 
 .tut-root {
-  font-size: 13px;
+  font-size: 14px;
   color: var(--SmartThemeBodyColor);
   display: flex;
   flex-direction: column;
@@ -29,7 +29,7 @@
   border-radius: 8px;
   border: 1px solid var(--SmartThemeBorderColor);
   background: var(--SmartThemeInputColor);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.35;
 }
 
@@ -54,7 +54,7 @@
   gap: 5px;
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -84,12 +84,12 @@
 }
 
 .tut-peak-countdown {
-  font-size: 12px;
+  font-size: 13px;
   opacity: 0.95;
 }
 
 .tut-peak-schedule {
-  font-size: 11.5px;
+  font-size: 12.5px;
   opacity: 0.78;
   padding-left: 2px;
 }
@@ -139,7 +139,7 @@
   background: transparent;
   color: var(--SmartThemeBodyColor);
   opacity: 0.72;
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 600;
   padding: 4px 9px;
   border-radius: 4px;
@@ -159,10 +159,11 @@
   opacity: 1;
 }
 
-.tut-chart-summary {
-  font-size: 12px;
-  opacity: 0.85;
-  font-weight: 500;
+.tut-chart-hatch-legend {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .tut-chart-canvas {
@@ -200,7 +201,7 @@
   border: 1px solid var(--SmartThemeBorderColor);
   background: rgba(0, 0, 0, 0.18);
   color: var(--SmartThemeBodyColor);
-  font-size: 11.5px;
+  font-size: 12.5px;
   cursor: pointer;
   transition: opacity 0.15s, border-color 0.15s, background-color 0.15s;
   max-width: 100%;
@@ -224,7 +225,7 @@
 }
 
 .tut-legend-source {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   opacity: 0.78;
   text-transform: uppercase;
@@ -242,8 +243,8 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 8px;
-  font-size: 11px;
+  padding: 2px 6px;
+  font-size: 12px;
   font-weight: 600;
   color: #fbbf24;
   opacity: 0.92;
@@ -267,8 +268,8 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 8px;
-  font-size: 11px;
+  padding: 2px 6px;
+  font-size: 12px;
   font-weight: 600;
   color: #34d399;
   opacity: 0.94;
@@ -300,7 +301,7 @@
   border-radius: 8px;
   border: 1px dashed var(--SmartThemeBorderColor);
   text-align: center;
-  font-size: 12px;
+  font-size: 13px;
   opacity: 0.72;
 }
 
@@ -334,7 +335,7 @@
 
 /* Primary Title: Cost Tables */
 .tut-stat-title {
-  font-size: 15.5px;
+  font-size: 16.5px;
   font-weight: 700;
   line-height: 1.2;
   letter-spacing: 0.01em;
@@ -342,7 +343,7 @@
 }
 
 .tut-period-window {
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 500;
   opacity: 0.72;
   white-space: nowrap;
@@ -357,13 +358,13 @@
 }
 
 .tut-stat-cost {
-  font-size: 16px;
+  font-size: 17px;
   font-weight: 700;
   color: var(--SmartThemeBodyColor);
 }
 
 .tut-stat-saved {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: #34d399;
   background: rgba(16, 185, 129, 0.14);
@@ -392,20 +393,36 @@
 
 /* Secondary Title: Cost Table Metric Labels */
 .tut-metric-label {
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 600;
   opacity: 0.9;
   white-space: nowrap;
 }
 
 .tut-metric-val {
-  font-size: 14.5px;
+  font-size: 15.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tut-metric-val-inline {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 4px;
+  row-gap: 1px;
+  white-space: normal;
+}
+
+.tut-metric-hit {
+  font-size: 12.5px;
+  color: #34d399;
   font-weight: 600;
   white-space: nowrap;
 }
 
 .tut-metric-sub {
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: #34d399;
   font-weight: 600;
 }
@@ -427,7 +444,7 @@
 }
 
 .tut-peak-split-item {
-  font-size: 11px;
+  font-size: 12px;
   padding: 2px 8px;
   border-radius: 999px;
   border: 1px solid var(--SmartThemeBorderColor);
@@ -476,7 +493,7 @@
 }
 
 .tut-bd-model-name {
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -484,32 +501,32 @@
 }
 
 .tut-bd-cost {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 700;
   white-space: nowrap;
 }
 
 .tut-bd-stats {
   padding-left: 15px;
-  font-size: 11px;
+  font-size: 12px;
   opacity: 0.78;
 }
 
 .tut-bd-peak-sub {
   padding-left: 15px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: #fbbf24;
 }
 
 .tut-bd-flex-sub {
   padding-left: 15px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: #34d399;
 }
 
 /* Primary Title: Collapsible Option Headers */
 .tut-root > .inline-drawer > .inline-drawer-header b {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
   letter-spacing: 0.01em;
 }
@@ -534,7 +551,7 @@
 
 /* Primary Title: Major Config Sections */
 .tut-section-title {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
   line-height: 1.25;
   letter-spacing: 0.01em;
@@ -550,7 +567,7 @@
 
 /* Secondary Title: Sub-section Labels */
 .tut-field-subtitle {
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 700;
   opacity: 0.92;
 }
@@ -569,14 +586,14 @@
 }
 
 .tut-mini-select label {
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 600;
   opacity: 0.84;
 }
 
 .tut-mini-select select,
 .tut-quota-mode-select {
-  font-size: 12px;
+  font-size: 13px;
   padding: 4px 8px;
   border-radius: 5px;
   border: 1px solid var(--SmartThemeBorderColor);
@@ -598,7 +615,7 @@
   border-radius: 6px;
   border: 1px solid var(--SmartThemeBorderColor);
   background: rgba(0, 0, 0, 0.2);
-  font-size: 11.5px;
+  font-size: 12.5px;
   cursor: pointer;
 }
 
@@ -613,7 +630,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .tut-grouping-label {
@@ -622,7 +639,7 @@
 
 .tut-segmented-xs .tut-seg-btn {
   padding: 2px 7px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .tut-provider-subcard {
@@ -637,7 +654,7 @@
 
 /* Secondary Title: Provider Sub-cards */
 .tut-provider-subhead {
-  font-size: 13.5px;
+  font-size: 14.5px;
   font-weight: 700;
   opacity: 0.96;
   padding-bottom: 5px;
@@ -664,7 +681,7 @@
 }
 
 .tut-quota-limit-title {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 700;
   opacity: 0.9;
 }
@@ -682,6 +699,10 @@
   }
 }
 
+.tut-child-option {
+  padding-left: 22px;
+}
+
 .tut-promo-date-row {
   display: flex;
   align-items: center;
@@ -692,7 +713,7 @@
 }
 
 .tut-promo-date-label {
-  font-size: 11.5px;
+  font-size: 12.5px;
   opacity: 0.85;
 }
 
@@ -703,7 +724,7 @@
 }
 
 .tut-promo-date-inputs input[type="date"] {
-  font-size: 11.5px;
+  font-size: 12.5px;
   padding: 3px 7px;
   border-radius: 5px;
   border: 1px solid var(--SmartThemeBorderColor);
@@ -712,7 +733,7 @@
 }
 
 .tut-quota-status {
-  font-size: 11.5px;
+  font-size: 12.5px;
   opacity: 0.82;
   padding-top: 2px;
 }
@@ -729,12 +750,12 @@
 
 .tut-btn-sm {
   padding: 3px 9px !important;
-  font-size: 11.5px !important;
+  font-size: 12.5px !important;
 }
 
 .tut-btn-xs {
   padding: 2px 7px !important;
-  font-size: 11px !important;
+  font-size: 12px !important;
 }
 
 .tut-config-block {
@@ -751,7 +772,7 @@
 }
 
 .tut-sync-meta {
-  font-size: 11.5px;
+  font-size: 12.5px;
   opacity: 0.7;
 }
 
@@ -775,13 +796,13 @@
 }
 
 .tut-check-title {
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 600;
   line-height: 1.3;
 }
 
 .tut-control-desc {
-  font-size: 11.5px;
+  font-size: 12.5px;
   opacity: 0.72;
   line-height: 1.35;
 }
@@ -792,7 +813,7 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 13.5px;
 }
 
 .tut-peak-alert-label {
@@ -801,7 +822,7 @@
 }
 
 .tut-select-group select {
-  font-size: 12px;
+  font-size: 13px;
   padding: 4px 8px;
   border-radius: 5px;
   border: 1px solid var(--SmartThemeBorderColor);
@@ -810,7 +831,7 @@
 }
 
 .tut-config-subheader {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 700;
   opacity: 0.85;
   margin-top: 2px;
@@ -843,7 +864,7 @@
 }
 
 .tut-provider-price-count {
-  font-size: 11px;
+  font-size: 12px;
   opacity: 0.72;
 }
 
@@ -877,7 +898,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: #fbbf24;
 }
@@ -894,7 +915,7 @@
   color: #fbbf24;
   border-radius: 4px;
   padding: 1px 6px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   cursor: pointer;
 }
 
@@ -916,7 +937,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 600;
   color: #34d399;
 }
@@ -933,7 +954,7 @@
   color: #34d399;
   border-radius: 4px;
   padding: 1px 6px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   cursor: pointer;
 }
 
@@ -960,7 +981,7 @@
 }
 
 .tut-source-badge {
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 700;
   padding: 2px 7px;
   border-radius: 999px;
@@ -971,7 +992,7 @@
 }
 
 .tut-config-model {
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -981,7 +1002,7 @@
 }
 
 .tut-price-tag {
-  font-size: 10.5px;
+  font-size: 11.5px;
   opacity: 0.78;
   padding: 2px 6px;
   border-radius: 4px;
@@ -1036,7 +1057,7 @@
 }
 
 .tut-price-field label {
-  font-size: 11px;
+  font-size: 12px;
   opacity: 0.72;
   white-space: nowrap;
   overflow: hidden;
@@ -1058,7 +1079,7 @@
 }
 
 .tut-price-prefix {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   opacity: 0.85;
   user-select: none;
@@ -1066,7 +1087,7 @@
 }
 
 .tut-price-suffix {
-  font-size: 10.5px;
+  font-size: 11.5px;
   opacity: 0.65;
   white-space: nowrap;
   user-select: none;
@@ -1078,7 +1099,7 @@
   min-width: 48px;
   width: 100%;
   padding: 1px 0;
-  font-size: 12px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
   border: none !important;
   outline: none !important;
@@ -1138,7 +1159,7 @@
 }
 
 .tut-reset-confirm-msg {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--tut-reset-all-color, #ff4d2e);
 }
@@ -1160,36 +1181,23 @@
   cursor: not-allowed;
 }
 
-/* Footer Controls */
-.tut-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 4px 2px 0 2px;
-}
-
-.tut-footer-meta {
+/* About Drawer */
+.tut-about-box {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  font-size: 11.5px;
-  opacity: 0.72;
-  flex: 1;
-  min-width: 160px;
+  gap: 8px;
+  padding: 12px 13px;
+  margin-top: 6px;
+  background: var(--SmartThemeInputColor);
+  border: 1px solid var(--SmartThemeBorderColor);
+  border-radius: 8px;
 }
 
-.tut-footer-credit {
-  font-size: 10.5px;
-  opacity: 0.75;
-}
-
-.tut-footer-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
+.tut-about-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  opacity: 0.88;
 }
 
 .tut-btn {
@@ -1197,7 +1205,7 @@
   align-items: center;
   gap: 6px;
   padding: 5px 10px;
-  font-size: 12px;
+  font-size: 13px;
   border-radius: 6px;
   cursor: pointer;
   white-space: nowrap;
@@ -1214,7 +1222,7 @@
   border: 1px solid rgba(148, 163, 184, 0.3);
   border-radius: 8px;
   padding: 10px 12px;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.4;
   pointer-events: none;
   z-index: 10050;
@@ -1232,17 +1240,17 @@
 
 .tut-tt-date {
   font-weight: 700;
-  font-size: 12.5px;
+  font-size: 13.5px;
 }
 
 .tut-tt-cost {
   font-weight: 700;
-  font-size: 13px;
+  font-size: 14px;
   color: #60a5fa;
 }
 
 .tut-tt-saved {
-  font-size: 11px;
+  font-size: 12px;
   color: #34d399;
   font-weight: 600;
   margin-bottom: 6px;
@@ -1258,12 +1266,12 @@
 }
 
 .tut-tt-summary-label {
-  font-size: 10.5px;
+  font-size: 11.5px;
   opacity: 0.68;
 }
 
 .tut-tt-summary-val {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
 }
 
@@ -1292,7 +1300,7 @@
   gap: 6px;
   min-width: 0;
   font-weight: 600;
-  font-size: 11.5px;
+  font-size: 12.5px;
 }
 
 .tut-tt-model-title span:last-child {
@@ -1303,25 +1311,25 @@
 
 .tut-tt-model-stats {
   padding-left: 14px;
-  font-size: 11px;
+  font-size: 12px;
   opacity: 0.85;
 }
 
 .tut-tt-peak-split {
   padding-left: 14px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: #fbbf24;
 }
 
 .tut-tt-flex-split {
   padding-left: 14px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: #34d399;
 }
 
 .tut-tt-subproviders {
   padding-left: 14px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: #a5b4fc;
 }
 
@@ -1337,7 +1345,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   padding: 1px 7px;
   border-radius: 999px;
@@ -1350,7 +1358,7 @@
   display: inline-block;
   padding: 0 5px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 11px;
   background: rgba(245, 158, 11, 0.25);
   color: #fbbf24;
 }
@@ -1401,13 +1409,13 @@
   align-items: center;
   gap: 8px;
   font-weight: 700;
-  font-size: 13px;
+  font-size: 14px;
   min-width: 0;
 }
 
 .tut-floating-mini-summary {
   display: none;
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 600;
   opacity: 0.85;
   white-space: nowrap;

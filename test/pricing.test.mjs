@@ -9,6 +9,7 @@ import {
     refreshAllPricing,
     resolveCompositePrice,
     roundPrice6,
+    shouldAutoRefreshPricing,
 } from '../src/pricing.js';
 import { addBucketUsage, createEmptyBucket } from '../storage.js';
 
@@ -383,4 +384,123 @@ test('formatRefreshSummaryToast uses proper-noun provider names and never leaks 
         catalogLabels: ['OpenRouter', 'Chutes', 'Public Catalog'],
     });
     assert.equal(emptyMsg, 'Synced pricing from OpenRouter, Chutes, Public Catalog.');
+});
+
+test('shouldAutoRefreshPricing enforces Daily (24h), Weekly (7d), and Manual Only TTL cadences', () => {
+    const baseMs = Date.parse('2026-12-13T12:00:00.000Z');
+    const lastIso = '2026-12-13T12:00:00.000Z';
+    const hourMs = 60 * 60 * 1000;
+    const dayMs = 24 * hourMs;
+
+    // Missing or invalid timestamp triggers refresh unless mode is 'manual'
+    assert.equal(shouldAutoRefreshPricing(null, 'daily', baseMs), true);
+    assert.equal(shouldAutoRefreshPricing(undefined, undefined, baseMs), true);
+    assert.equal(shouldAutoRefreshPricing('', 'weekly', baseMs), true);
+    assert.equal(shouldAutoRefreshPricing('not-a-timestamp', 'daily', baseMs), true);
+    assert.equal(shouldAutoRefreshPricing(null, 'manual', baseMs), false);
+    assert.equal(shouldAutoRefreshPricing('2020-01-01T00:00:00.000Z', 'manual', baseMs), false);
+
+    // Daily (24h)
+    assert.equal(shouldAutoRefreshPricing(lastIso, 'daily', baseMs + (23 * hourMs) + 59_000), false);
+    assert.equal(shouldAutoRefreshPricing(lastIso, 'daily', baseMs + dayMs), true);
+    assert.equal(shouldAutoRefreshPricing(lastIso, 'daily', baseMs + dayMs + hourMs), true);
+
+    // Weekly (7d)
+    assert.equal(shouldAutoRefreshPricing(lastIso, 'weekly', baseMs + (6 * dayMs) + (23 * hourMs)), false);
+    assert.equal(shouldAutoRefreshPricing(lastIso, 'weekly', baseMs + (7 * dayMs)), true);
+
+    // Future timestamp (clock skew) does not trigger refresh
+    assert.equal(shouldAutoRefreshPricing(lastIso, 'daily', baseMs - hourMs), false);
+});
+
+test('refreshAllPricing preserves customPeak and customFlex overrides alongside manualLocked entries', async () => {
+    const settings = {
+        modelPrices: {
+            'deepseek::deepseek-flash': {
+                in: 0.15,
+                cacheRead: 0.003,
+                out: 0.60,
+                manualLocked: false,
+                customPeak: true,
+                peakIn: 0.25,
+                peakCacheRead: 0.005,
+                peakOut: 1.00,
+            },
+            'openrouter::openai/gpt-5.2': {
+                in: 2.0,
+                cacheRead: 0.5,
+                out: 8.0,
+                manualLocked: false,
+                customFlex: true,
+                flexIn: 0.8,
+                flexCacheRead: 0.2,
+                flexOut: 3.2,
+            },
+        },
+        fetchedPrices: {},
+        holidayCache: {},
+    };
+
+    await refreshAllPricing({
+        settings,
+        activeSource: 'openrouter',
+        activeModelId: 'openai/gpt-5.2',
+        trackedCompositeKeys: ['deepseek::deepseek-flash', 'openrouter::openai/gpt-5.2'],
+        fetchImpl: async (url) => {
+            const u = String(url);
+            if (u.includes('models.dev/api.json')) {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        deepseek: {
+                            models: {
+                                'deepseek-flash': { cost: { input: 0.12, cache_read: 0.002, output: 0.48 } },
+                            },
+                        },
+                    }),
+                };
+            }
+            if (u.endsWith('openrouter.ai/api/v1/models')) {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        data: [
+                            {
+                                id: 'openai/gpt-5.2',
+                                canonical_slug: 'openai/gpt-5.2',
+                                pricing: { prompt: '0.000003', completion: '0.000009', input_cache_read: '0.0000006' },
+                            },
+                        ],
+                    }),
+                };
+            }
+            if (u.includes('/endpoints')) {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        data: {
+                            endpoints: [
+                                { service_tier: 'flex', pricing: { prompt: '0.0000015', completion: '0.000005', input_cache_read: '0.0000003' } },
+                            ],
+                        },
+                    }),
+                };
+            }
+            return { ok: false, status: 404 };
+        },
+    });
+
+    const ds = resolveCompositePrice('deepseek::deepseek-flash', settings);
+    assert.equal(ds.in, 0.12);
+    assert.equal(ds.customPeak, true);
+    assert.equal(ds.peakIn, 0.25);
+    assert.equal(ds.peakCacheRead, 0.005);
+    assert.equal(ds.peakOut, 1.00);
+
+    const or = resolveCompositePrice('openrouter::openai/gpt-5.2', settings);
+    assert.equal(or.in, 3);
+    assert.equal(or.customFlex, true);
+    assert.equal(or.flexIn, 0.8);
+    assert.equal(or.flexCacheRead, 0.2);
+    assert.equal(or.flexOut, 3.2);
 });

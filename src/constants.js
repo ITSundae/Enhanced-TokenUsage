@@ -3,13 +3,17 @@
  */
 
 export const EXTENSION_NAME = 'token-usage-tracker';
+export const EXTENSION_DISPLAY_NAME = 'Token Usage Tracker';
+export const EXTENSION_VERSION = '2.2.0';
 
 export const DEFAULT_OPTIONS = {
     openRouterFlex: false,
+    openRouterForceProviderFlex: true,
     peakNotifyMode: 'window', // 'window' | 'every' | 'off'
     chartMetric: 'tokens',    // 'tokens' | 'cost'
     chartRange: 30,           // 1 (24H) | 7 | 30 | 90 | 365
     wandCostPeriod: '1d',     // '1d' | 'session' | '7d' | '30d' | '365d'
+    pricingAutoRefresh: 'daily', // 'daily' | 'weekly' | 'manual'
 };
 
 export const DEFAULT_FLOATING_PANEL = {
